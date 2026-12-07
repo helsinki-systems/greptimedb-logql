@@ -702,6 +702,7 @@ async fn limits() {
         max_series: 2,
         max_points: 10,
         max_entries: 2,
+        ..Limits::default()
     };
     let Some(e) = drilldown("limits", tight).await else {
         return;

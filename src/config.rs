@@ -71,7 +71,8 @@ pub struct GreptimeConfig {
     pub schema_refresh: Duration,
 }
 
-/// Guards against queries that would pull too much data out of GreptimeDB.
+/// Guards against queries that would pull too much data out of GreptimeDB, and how hard live
+/// tailing polls it.
 #[derive(Debug, Clone, Copy, clap::Args)]
 pub struct Limits {
     /// Most log lines a query returns, whatever `limit` asks for
@@ -89,6 +90,14 @@ pub struct Limits {
     /// Most points per series in a range query
     #[arg(long, env = "MAX_POINTS", default_value_t = 11_000)]
     pub max_points: usize,
+
+    /// Most concurrent live tails (`/tail` websockets); more are closed with an error
+    #[arg(long, env = "MAX_TAILS", default_value_t = 32)]
+    pub max_tails: usize,
+
+    /// How often a live tail polls GreptimeDB for new lines
+    #[arg(long, env = "TAIL_POLL_INTERVAL", default_value = "1s", value_parser = parse_duration)]
+    pub tail_poll_interval: Duration,
 }
 
 impl Default for Limits {
@@ -98,6 +107,8 @@ impl Default for Limits {
             max_scan_rows: 1_000_000,
             max_series: 2000,
             max_points: 11_000,
+            max_tails: 32,
+            tail_poll_interval: Duration::from_secs(1),
         }
     }
 }
