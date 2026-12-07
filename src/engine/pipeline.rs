@@ -329,7 +329,7 @@ impl LineMatch {
 // ---------------------------------------------------------------------------------------------
 // Label filters
 
-/// A string matcher; regexes are anchored on both ends.
+/// A string matcher; regexes are anchored on both ends and `.` matches newlines, as in Loki.
 #[derive(Debug)]
 struct StrMatch {
     negate: bool,
@@ -347,7 +347,7 @@ impl StrMatch {
         let kind = match op {
             MatchOp::Eq | MatchOp::Neq => StrMatchKind::Eq(value.to_owned()),
             MatchOp::Re | MatchOp::Nre => StrMatchKind::Re(
-                Regex::new(&format!("^(?:{value})$"))
+                Regex::new(&format!("^(?s:{value})$"))
                     .map_err(|e| CompileError(format!("label matcher: {e}")))?,
             ),
         };

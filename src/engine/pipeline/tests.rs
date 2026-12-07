@@ -451,6 +451,8 @@ fn string_label_filters() {
         (matcher("app", MatchOp::Re, "ap"), false),
         (matcher("app", MatchOp::Re, "ap.|web"), true),
         (matcher("app", MatchOp::Nre, "web"), true),
+        // `.` matches newlines, like in Loki and the SQL pushdown
+        (matcher("msg", MatchOp::Re, "a.b"), true),
         (matcher("missing", MatchOp::Eq, ""), true),
         (matcher("missing", MatchOp::Neq, ""), false),
         (matcher(ERROR, MatchOp::Eq, ""), true),
