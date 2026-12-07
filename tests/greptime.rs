@@ -286,28 +286,63 @@ async fn select_lines_and_pushdown() {
     assert_eq!(got, ["GET /index.html 200", "debug: cache miss"]);
 }
 
+/// `(stream, line, structured metadata, Loki's detected_level)`, labels and metadata as JSON.
+const LEVEL_CASES: &[(&str, &str, &str, &str)] = &[
+    (r#"{"level": "WARNING"}"#, "error everywhere", "{}", "warn"),
+    (r#"{"level": " Err "}"#, "x", "{}", " Err "),
+    (
+        r#"{"level": "", "severity": "fatal"}"#,
+        "info",
+        "{}",
+        "fatal",
+    ),
+    (r#"{"Severity": "E"}"#, "x", "{}", "error"),
+    (
+        r#"{"level": "info"}"#,
+        "x",
+        r#"{"detected_level": "WARNING"}"#,
+        "warn",
+    ),
+    (r#"{"level": "info"}"#, "x", r#"{"level": "error"}"#, "info"),
+    ("{}", "error x", r#"{"lvl": "Dbg", "level": ""}"#, "debug"),
+    ("{}", "x", r#"{"detected_level": "custom"}"#, "custom"),
+    ("{}", "FATAL: out of memory, error", "{}", "fatal"),
+    ("{}", "errors happen, misc:error", "{}", "unknown"),
+    ("{}", "[request] INFO: Matched route", "{}", "info"),
+    (
+        "{}",
+        r#"level=info msg="retrying after error""#,
+        "{}",
+        "info",
+    ),
+    (
+        "{}",
+        r#"{"level":"debug","msg":"cache warn threshold"}"#,
+        "{}",
+        "debug",
+    ),
+    ("{}", r#"{"Severity": "WRN"}"#, "{}", "warn"),
+    ("{}", r#"level=custom msg="disk error""#, "{}", "error"),
+    ("{}", "Exception in thread main", "{}", "unknown"),
+    ("{}", "TRACE ünïcödé", "{}", "trace"),
+    ("{}", "(warning) disk 90% full", "{}", "warn"),
+    ("{}", "nothing to see", "{}", "unknown"),
+];
+
 #[tokio::test]
 async fn detected_level_matches_rust() {
     let Some(cfg) = config("levels") else { return };
-    let streams: Vec<Value> = [
-        (json!({"job": "a", "level": "WARNING"}), "error everywhere"),
-        (json!({"job": "a", "level": " Err "}), "x"),
-        (json!({"job": "a", "level": "custom"}), "x"),
-        (json!({"job": "a", "level": "", "severity": "fatal"}), "info"),
-        (json!({"job": "a", "level": " ", "severity": "Notice"}), "x"),
-        (json!({"job": "b"}), "FATAL: out of memory, error"),
-        (json!({"job": "b"}), "errors happen"),
-        (json!({"job": "b"}), "[request] INFO: Matched route"),
-        (json!({"job": "b"}), "level=debug msg=x"),
-        (json!({"job": "b"}), "Exception in thread main"),
-        (json!({"job": "b"}), "TRACE ünïcödé"),
-        (json!({"job": "b"}), "warning: disk 90% full"),
-        (json!({"job": "b"}), "nothing to see"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (stream, line))| json!({"stream": stream, "values": [[ts(i64::try_from(i).unwrap()), line]]}))
-    .collect();
+    let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+    let streams: Vec<Value> = LEVEL_CASES
+        .iter()
+        .enumerate()
+        .map(|(i, (stream, line, meta, _))| {
+            let mut stream = parse(stream);
+            stream["job"] = json!("a");
+            let ts = ts(i64::try_from(i).unwrap());
+            json!({"stream": stream, "values": [[ts, line, parse(meta)]]})
+        })
+        .collect();
     push(&cfg, Value::Array(streams)).await;
     let client = Client::new(&cfg).unwrap();
     let schema = SchemaCache::new(client.clone(), cfg).get().await.unwrap();
@@ -342,13 +377,7 @@ async fn detected_level_matches_rust() {
         .map(|r| r[0].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(from_sql, rust);
-    assert_eq!(
-        rust,
-        [
-            "warn", "error", "custom", "critical", "info", "critical", "unknown", "info", "debug",
-            "error", "trace", "warn", "unknown"
-        ]
-    );
+    assert_eq!(rust, LEVEL_CASES.iter().map(|c| c.3).collect::<Vec<_>>());
 }
 
 #[tokio::test]

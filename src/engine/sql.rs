@@ -89,32 +89,45 @@ pub struct Stats {
     pub bytes: u64,
 }
 
-/// SQL for Loki's `detected_level`, mirroring [`level::detect`]: the first non-blank level
-/// column (normalized), else the first [`level::RULES`] regex matching the line, else `unknown`.
+/// SQL for Loki's `detected_level`, mirroring [`level::detect`]: a `COALESCE` of the steps,
+/// each NULL when it finds nothing.
 #[must_use]
 pub fn detected_level(schema: &Schema) -> String {
-    let mut sql = String::from("CASE");
-    for field in level::LEVEL_FIELDS.iter().filter(|f| schema.is_label(f)) {
-        let col = quote_ident(field);
-        // Rust's `trim` and the regex crate's `\s` both mean Unicode White_Space.
-        let value = format!(r"lower(regexp_replace({col}, '^\s+|\s+$', '', 'g'))");
-        let _ = write!(sql, r" WHEN {col} ~ '\S' THEN CASE {value}");
-        for (from, to) in level::ALIASES {
+    // `CASE lower(x) WHEN 'trc' THEN 'trace' … ELSE else_ END`
+    let spellings = |x: &str, short: bool, else_: &str| {
+        let mut sql = format!("CASE lower({x})");
+        let short = if short { level::SHORT_LEVELS } else { &[] };
+        for (from, to) in level::LEVELS.iter().chain(short) {
             let _ = write!(sql, " WHEN {} THEN {}", quote_str(from), quote_str(to));
         }
-        let _ = write!(sql, " ELSE {value} END");
+        let _ = write!(sql, " ELSE {else_} END");
+        sql
+    };
+    let mut labels: Vec<String> = Vec::new();
+    let meta = |key: &str| metadata_value(schema, key).map(|v| format!("NULLIF({v}, '')"));
+    labels.extend(meta(level::LABEL));
+    labels.extend(
+        level::FIELDS
+            .iter()
+            .filter(|f| schema.is_label(f))
+            .map(|f| format!("NULLIF({}, '')", quote_ident(f))),
+    );
+    labels.extend(level::FIELDS.iter().filter_map(|f| meta(f)));
+    let mut steps = Vec::new();
+    if !labels.is_empty() {
+        let label = format!("COALESCE({})", labels.join(", "));
+        steps.push(spellings(&label, true, &label));
     }
     let line = quote_ident(&schema.line_column);
-    for (name, re) in level::RULES {
-        let _ = write!(
-            sql,
-            " WHEN {line} ~ {} THEN {}",
-            quote_str(re),
-            quote_str(name)
-        );
-    }
-    let _ = write!(sql, " ELSE {} END", quote_str(level::UNKNOWN));
-    sql
+    let captured = |re: &str| format!("regexp_match({line}, {})[1]", quote_str(re));
+    steps.push(spellings(&captured(level::LINE_FIELD), false, "NULL"));
+    // Last, so `unknown` needs no extra `COALESCE` argument.
+    steps.push(spellings(
+        &captured(level::KEYWORD),
+        false,
+        &quote_str(level::UNKNOWN),
+    ));
+    format!("COALESCE({})", steps.join(", "))
 }
 
 /// Log lines in `range`, ordered by time, as `ts_ns, line, [metadata,] label columns…`.
@@ -185,14 +198,8 @@ pub fn decode_lines(schema: &Schema, rows: &Rows) -> Result<Vec<LogLine>, Error>
             } else {
                 Labels::new()
             };
-            let level_field = level::LEVEL_FIELDS
-                .iter()
-                .filter_map(|f| stream.get(*f))
-                .find(|v| !v.trim().is_empty());
-            metadata.insert(
-                level::LABEL.to_owned(),
-                level::detect(level_field.map(String::as_str), &line),
-            );
+            let level = level::detect(&stream, &metadata, &line);
+            metadata.insert(level::LABEL.to_owned(), level);
             Ok(LogLine {
                 ts_ns,
                 line,
