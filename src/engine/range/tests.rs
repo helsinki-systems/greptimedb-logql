@@ -207,3 +207,18 @@ fn errors_kept_only_when_asked() {
         r#"count_over_time({a="b"} | json [1m])"#
     )));
 }
+
+#[test]
+fn windows_stay_in_bounds() {
+    let window = |q: &str| match crate::logql::parse(q).unwrap() {
+        crate::logql::ast::Expr::Sample(crate::logql::ast::SampleExpr::Range(r)) => Window::new(&r),
+        other => panic!("{other:?}"),
+    };
+    assert!(window(r#"rate({a="b"}[1m] offset 1h)"#).is_ok());
+    for q in [
+        r#"rate({a="b"}[100000d])"#,
+        r#"rate({a="b"}[1d] offset 100000d)"#,
+    ] {
+        assert!(matches!(window(q), Err(QueryError::BadRequest(_))), "{q}");
+    }
+}

@@ -49,11 +49,14 @@ impl Engine {
         }
     }
 
-    /// Runs `f` on the table's schema; `T::default()` while the table doesn't exist.
+    /// Checks `range`, then runs `f` on the table's schema; `T::default()` while the table
+    /// doesn't exist.
     async fn on_table<T: Default>(
         &self,
+        range: TimeRange,
         f: impl AsyncFnOnce(&Schema) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
+        range.check()?;
         match self.schema.get().await {
             Ok(schema) => f(&schema).await,
             Err(greptime::Error::NoTable { .. }) => Ok(T::default()),
@@ -69,15 +72,21 @@ impl Engine {
         expr: &Expr,
         params: &QueryParams,
     ) -> Result<QueryResult, QueryError> {
+        let range = TimeRange {
+            start_ns: params.start_ns,
+            end_ns: params.end_ns,
+        };
         match expr {
             Expr::Log(log) => {
                 let query = Prepared::new(log)?;
                 let streams = self
-                    .on_table(async |schema| logs::query(self, schema, &query, params).await)
+                    .on_table(range, async |schema| {
+                        logs::query(self, schema, &query, params).await
+                    })
                     .await?;
                 Ok(QueryResult::Streams(streams))
             }
-            Expr::Sample(sample) => self.metric(sample, params).await,
+            Expr::Sample(sample) => self.metric(sample, params, range).await,
         }
     }
 
@@ -85,6 +94,7 @@ impl Engine {
         &self,
         expr: &SampleExpr,
         params: &QueryParams,
+        range: TimeRange,
     ) -> Result<QueryResult, QueryError> {
         let steps = eval::Steps::new(params, self.limits.max_points)?;
         let regexes = eval::label_regexes(expr)?;
@@ -96,7 +106,7 @@ impl Engine {
         let fetched = if ranges.is_empty() {
             Vec::new()
         } else {
-            self.on_table(async |schema| {
+            self.on_table(range, async |schema| {
                 let mut fetched = Vec::with_capacity(ranges.len());
                 for q in &ranges {
                     fetched.push(range::fetch(self, schema, q, &steps).await?);
@@ -131,7 +141,7 @@ impl Engine {
         limit: usize,
         keep: impl FnMut(&LogLine) -> bool,
     ) -> Result<Vec<LogLine>, QueryError> {
-        self.on_table(async |schema| {
+        self.on_table(range, async |schema| {
             logs::select(self, schema, query, range, direction, limit, keep).await
         })
         .await
@@ -144,8 +154,10 @@ impl Engine {
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
         let selector = matcher::compile(selector.unwrap_or_default())?;
-        self.on_table(async |schema| metadata::labels(self, schema, &selector, range).await)
-            .await
+        self.on_table(range, async |schema| {
+            metadata::labels(self, schema, &selector, range).await
+        })
+        .await
     }
 
     /// `/label/<name>/values`, sorted. Works for `detected_level` too.
@@ -156,7 +168,7 @@ impl Engine {
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
         let selector = matcher::compile(selector.unwrap_or_default())?;
-        self.on_table(async |schema| {
+        self.on_table(range, async |schema| {
             metadata::label_values(self, schema, name, &selector, range).await
         })
         .await
@@ -172,15 +184,19 @@ impl Engine {
             .iter()
             .map(|s| matcher::compile(s))
             .collect::<Result<Vec<_>, _>>()?;
-        self.on_table(async |schema| metadata::series(self, schema, &selectors, range).await)
-            .await
+        self.on_table(range, async |schema| {
+            metadata::series(self, schema, &selectors, range).await
+        })
+        .await
     }
 
     /// `/index/stats`
     pub async fn stats(&self, selector: &[Matcher], range: TimeRange) -> Result<Stats, QueryError> {
         let selector = matcher::compile(selector)?;
-        self.on_table(async |schema| metadata::stats(self, schema, &selector, range).await)
-            .await
+        self.on_table(range, async |schema| {
+            metadata::stats(self, schema, &selector, range).await
+        })
+        .await
     }
 
     /// `/index/volume`: bytes per combination of the labels named in `selector` (like Loki),
@@ -192,8 +208,10 @@ impl Engine {
         limit: usize,
     ) -> Result<Vec<(Labels, u64)>, QueryError> {
         let selector = matcher::compile(selector)?;
-        self.on_table(async |schema| metadata::volume(self, schema, &selector, range, limit).await)
-            .await
+        self.on_table(range, async |schema| {
+            metadata::volume(self, schema, &selector, range, limit).await
+        })
+        .await
     }
 
     /// `/detected_labels`: indexed labels and their cardinality; `selector` may be empty.
@@ -203,7 +221,7 @@ impl Engine {
         range: TimeRange,
     ) -> Result<Vec<(String, u64)>, QueryError> {
         let selector = matcher::compile(selector)?;
-        self.on_table(async |schema| {
+        self.on_table(range, async |schema| {
             metadata::detected_labels(self, schema, &selector, range).await
         })
         .await
@@ -217,7 +235,7 @@ impl Engine {
         limit: usize,
     ) -> Result<Vec<FieldSummary>, QueryError> {
         let query = Prepared::new(log)?;
-        self.on_table(async |schema| {
+        self.on_table(range, async |schema| {
             metadata::detected_fields(self, schema, &query, range, limit).await
         })
         .await
@@ -232,8 +250,10 @@ impl Engine {
         step: Duration,
     ) -> Result<Vec<Pattern>, QueryError> {
         let query = Prepared::new(log)?;
-        self.on_table(async |schema| patterns::query(self, schema, &query, range, step).await)
-            .await
+        self.on_table(range, async |schema| {
+            patterns::query(self, schema, &query, range, step).await
+        })
+        .await
     }
 
     /// `/detected_field/<name>/values`
@@ -245,7 +265,7 @@ impl Engine {
         limit: usize,
     ) -> Result<Vec<String>, QueryError> {
         let query = Prepared::new(log)?;
-        self.on_table(async |schema| {
+        self.on_table(range, async |schema| {
             metadata::detected_field_values(self, schema, name, &query, range, limit).await
         })
         .await

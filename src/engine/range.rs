@@ -20,7 +20,7 @@ use super::{
     line::{Labels, LogLine},
     logs::{Prepared, Scan},
     pipeline::{ERROR, Unwrapper},
-    sql::{self, Direction, GroupBy, Measure, TimeRange},
+    sql::{self, Direction, GroupBy, MAX_TIME_NS, Measure, TimeRange},
 };
 use crate::{
     greptime::Schema,
@@ -130,26 +130,32 @@ struct Window {
 }
 
 impl Window {
+    /// Range plus offset may span [`MAX_TIME_NS`], so with checked times nothing overflows.
     fn new(r: &RangeAgg) -> Result<Self, QueryError> {
         let nanos = |d: std::time::Duration| i64::try_from(d.as_nanos()).ok();
-        let range = nanos(r.range)
-            .filter(|r| *r > 0)
-            .ok_or_else(|| QueryError::BadRequest("invalid range".into()))?;
-        let offset = nanos(r.offset.unwrap_or_default())
-            .ok_or_else(|| QueryError::BadRequest("invalid offset".into()))?;
+        let (Some(range), Some(offset)) = (nanos(r.range), nanos(r.offset.unwrap_or_default()))
+        else {
+            return Err(too_wide());
+        };
+        if range <= 0 {
+            return Err(QueryError::BadRequest("invalid range".into()));
+        }
+        if range.checked_add(offset).is_none_or(|w| w > MAX_TIME_NS) {
+            return Err(too_wide());
+        }
         Ok(Self { range, offset })
     }
 
     /// The window end (inclusive) at step `i`.
     fn end(self, steps: &Steps, i: usize) -> i64 {
-        steps.ts(i).saturating_sub(self.offset)
+        steps.ts(i) - self.offset
     }
 
     /// All rows any window needs: `(first end - range, last end]`.
     fn cover(self, steps: &Steps) -> TimeRange {
         TimeRange {
-            start_ns: self.end(steps, 0).saturating_sub(self.range) + 1,
-            end_ns: self.end(steps, steps.len - 1).saturating_add(1),
+            start_ns: self.end(steps, 0) - self.range + 1,
+            end_ns: self.end(steps, steps.len - 1) + 1,
         }
     }
 
@@ -166,6 +172,10 @@ impl Window {
     }
 }
 
+fn too_wide() -> QueryError {
+    QueryError::BadRequest("range plus offset must not exceed 146 years".into())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Fast path
 
@@ -174,8 +184,7 @@ impl Window {
 /// `(start - unit, start + width - unit]` in Loki's left-open terms.
 fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64, i64), QueryError> {
     let width = gcd(window.range, steps.step_ns);
-    let span = steps.last().saturating_sub(steps.start_ns);
-    let count = span.saturating_add(window.range) / width;
+    let count = (steps.last() - steps.start_ns + window.range) / width;
     if count > MAX_BUCKETS {
         return Err(QueryError::Limit(format!(
             "range and step share only a {}ms bucket ({count} buckets); use a step that divides the range",

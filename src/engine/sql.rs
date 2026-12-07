@@ -24,7 +24,7 @@ use serde_json::Value;
 pub use pushdown::{Pushdown, matchers, pushdown};
 
 use super::{
-    level,
+    QueryError, level,
     line::{Labels, LogLine},
 };
 use crate::greptime::{Error, Rows, Schema};
@@ -42,11 +42,35 @@ pub fn quote_str(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// Latest accepted timestamp, early 2116. Half of i64 leaves room for ranges and offsets, so
+/// time arithmetic can't overflow.
+pub const MAX_TIME_NS: i64 = i64::MAX / 2;
+
 /// `[start_ns, end_ns)` in unix nanoseconds, like Loki's `start`/`end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeRange {
     pub start_ns: i64,
     pub end_ns: i64,
+}
+
+impl TimeRange {
+    /// Rejects times outside 1970..2116 and ranges that end before they start.
+    pub fn check(self) -> Result<Self, QueryError> {
+        if ![self.start_ns, self.end_ns]
+            .iter()
+            .all(|t| (0..=MAX_TIME_NS).contains(t))
+        {
+            return Err(QueryError::BadRequest(
+                "timestamps must be between 1970 and 2116".into(),
+            ));
+        }
+        if self.end_ns < self.start_ns {
+            return Err(QueryError::BadRequest(
+                "end must not be before start".into(),
+            ));
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

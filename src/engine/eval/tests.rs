@@ -98,6 +98,17 @@ fn steps() {
         Steps::new(&params(2, 1, 1, false), 100),
         Err(QueryError::BadRequest(_))
     ));
+    // Times outside 1970..2116 are rejected, so step and window arithmetic can't overflow.
+    for (start, end) in [(-1, 0), (0, i64::MAX), (i64::MIN, i64::MAX)] {
+        assert!(matches!(
+            Steps::new(&params(start, end, 1, false), 100),
+            Err(QueryError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Steps::new(&params(start, end, 0, true), 100),
+            Err(QueryError::BadRequest(_))
+        ));
+    }
 }
 
 #[test]

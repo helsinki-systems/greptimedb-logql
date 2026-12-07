@@ -20,7 +20,7 @@ use std::{
 };
 
 use super::{
-    Engine, Pattern, QueryError, level,
+    Engine, Pattern, QueryError, eval, level,
     line::LogLine,
     logs::{self, Prepared},
     sql::{Direction, TimeRange},
@@ -55,6 +55,7 @@ pub(super) async fn query(
     range: TimeRange,
     step: Duration,
 ) -> Result<Vec<Pattern>, QueryError> {
+    eval::points(range, step_ns(step), engine.limits.max_points)?;
     let lines = logs::select(
         engine,
         schema,
@@ -82,7 +83,7 @@ fn patterns(mut lines: Vec<LogLine>, step: Duration) -> Vec<Pattern> {
         }
     }
 
-    let step_ns = i64::try_from(step.max(MIN_STEP).as_nanos()).unwrap_or(i64::MAX);
+    let step_ns = step_ns(step);
     let mut out = Vec::new();
     for ((level, id), indices) in members {
         // Lines of clusters evicted later are lost, as in Loki.
@@ -109,6 +110,11 @@ fn patterns(mut lines: Vec<LogLine>, step: Duration) -> Vec<Pattern> {
     });
     out.truncate(MAX_PATTERNS);
     out
+}
+
+/// Bucket width: `step`, at least [`MIN_STEP`].
+fn step_ns(step: Duration) -> i64 {
+    i64::try_from(step.max(MIN_STEP).as_nanos()).unwrap_or(i64::MAX)
 }
 
 /// Loki's pattern level: the lowercased `detected_level` if it's a known level, else

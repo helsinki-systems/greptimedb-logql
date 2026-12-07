@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use regex::Regex;
 
 use super::{
-    QueryError, QueryParams, QueryResult, Sample, Series, line::Labels, matcher::anchored,
+    QueryError, QueryParams, QueryResult, Sample, Series, TimeRange, line::Labels,
+    matcher::anchored,
 };
 use crate::logql::ast::{
     BinaryExpr, BinaryOp, GroupModifier, Grouping, LabelReplace, RangeAgg, RangeOp, SampleExpr,
@@ -27,9 +28,14 @@ pub(super) struct Steps {
 impl Steps {
     /// Range queries include `end`, like Loki.
     pub(super) fn new(params: &QueryParams, max_points: usize) -> Result<Self, QueryError> {
+        let range = TimeRange {
+            start_ns: params.start_ns,
+            end_ns: params.end_ns,
+        }
+        .check()?;
         if params.instant {
             return Ok(Self {
-                start_ns: params.end_ns,
+                start_ns: range.end_ns,
                 step_ns: 0,
                 len: 1,
             });
@@ -38,33 +44,35 @@ impl Steps {
             .ok()
             .filter(|s| *s > 0)
             .ok_or_else(|| QueryError::BadRequest("step must be positive".into()))?;
-        if params.end_ns < params.start_ns {
-            return Err(QueryError::BadRequest(
-                "end must not be before start".into(),
-            ));
-        }
-        let span = params.end_ns.saturating_sub(params.start_ns);
-        let len = usize::try_from((span / step_ns).saturating_add(1)).unwrap_or(usize::MAX);
-        if len > max_points {
-            return Err(QueryError::Limit(format!(
-                "query would return {len} points per series, more than the limit of {max_points}; increase the step"
-            )));
-        }
         Ok(Self {
-            start_ns: params.start_ns,
+            start_ns: range.start_ns,
             step_ns,
-            len,
+            len: points(range, step_ns, max_points)?,
         })
     }
 
     pub(super) fn ts(&self, i: usize) -> i64 {
-        let i = i64::try_from(i).unwrap_or_default();
-        self.start_ns.saturating_add(self.step_ns.saturating_mul(i))
+        self.start_ns + self.step_ns * i64::try_from(i).unwrap_or_default()
     }
 
     pub(super) fn last(&self) -> i64 {
-        self.ts(self.len.saturating_sub(1))
+        self.ts(self.len - 1)
     }
+}
+
+/// Steps of `step_ns` in `range`, both ends included; more than `max_points` is an error.
+pub(super) fn points(
+    range: TimeRange,
+    step_ns: i64,
+    max_points: usize,
+) -> Result<usize, QueryError> {
+    let len = usize::try_from((range.end_ns - range.start_ns) / step_ns + 1).unwrap_or(usize::MAX);
+    if len > max_points {
+        return Err(QueryError::Limit(format!(
+            "query would return {len} points per series, more than the limit of {max_points}; increase the step"
+        )));
+    }
+    Ok(len)
 }
 
 /// A series with one optional value per step.
