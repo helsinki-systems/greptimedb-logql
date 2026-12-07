@@ -3,7 +3,7 @@
 //! Every series is a [`Track`]: labels plus one optional value per step. Range aggregations
 //! are fetched first (`range.rs`); everything above them is computed here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use regex::Regex;
 
@@ -512,6 +512,16 @@ fn signature(labels: &Labels, matching: Option<&VectorMatching>) -> Labels {
     }
 }
 
+/// Signatures of the tracks with a value at step `s`.
+fn present<'a>(tracks: &[Track], sigs: &'a [Labels], s: usize) -> HashSet<&'a Labels> {
+    tracks
+        .iter()
+        .zip(sigs)
+        .filter(|(t, _)| t.values[s].is_some())
+        .map(|(_, sig)| sig)
+        .collect()
+}
+
 /// `and`, `or`, `unless`, per step.
 fn set_operation(
     b: &BinaryExpr,
@@ -522,15 +532,6 @@ fn set_operation(
     let m = b.matching.as_ref();
     let lsigs: Vec<Labels> = lhs.iter().map(|t| signature(&t.labels, m)).collect();
     let rsigs: Vec<Labels> = rhs.iter().map(|t| signature(&t.labels, m)).collect();
-    let present =
-        |tracks: &[Track], sigs: &[Labels], s: usize| -> std::collections::HashSet<Labels> {
-            tracks
-                .iter()
-                .zip(sigs)
-                .filter(|(t, _)| t.values[s].is_some())
-                .map(|(_, sig)| sig.clone())
-                .collect()
-        };
     let mut out = Output::new(len);
     for s in 0..len {
         let (left, right) = (present(lhs, &lsigs, s), present(rhs, &rsigs, s));
@@ -687,13 +688,16 @@ impl Output {
         value: f64,
         duplicate: &str,
     ) -> Result<(), QueryError> {
-        let i = *self.index.entry(labels.clone()).or_insert_with(|| {
+        let i = if let Some(&i) = self.index.get(labels) {
+            i
+        } else {
             self.tracks.push(Track {
                 labels: labels.clone(),
                 values: vec![None; self.len],
             });
+            self.index.insert(labels.clone(), self.tracks.len() - 1);
             self.tracks.len() - 1
-        });
+        };
         match &mut self.tracks[i].values[step] {
             Some(_) => Err(QueryError::BadRequest(duplicate.to_owned())),
             slot => {

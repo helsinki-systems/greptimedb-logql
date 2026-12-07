@@ -183,6 +183,24 @@ fn labels_of_samples() {
         Labels::new()
     );
 
+    // A line's labels: parsed over metadata over stream, empty values dropped.
+    let line = LogLine {
+        stream: labels(&[("a", "s"), ("b", "2"), ("empty", "x")]),
+        metadata: labels(&[("a", "m")]),
+        parsed: labels(&[("a", "1"), ("latency", "5"), ("empty", "")]),
+        ..LogLine::default()
+    };
+    for grouping in [
+        None,
+        Some(by(&["a", "latency", "empty", "missing"], false)),
+        Some(by(&["a"], true)),
+    ] {
+        assert_eq!(
+            line_labels(&line, grouping.as_ref(), Some("latency")),
+            series_labels(line.all_labels(), grouping.as_ref(), Some("latency"))
+        );
+    }
+
     let selector =
         crate::logql::parse_selector(r#"{a="1", b="2", b="3", c=~"x", d!="y"}"#).unwrap();
     assert_eq!(absent_labels(&selector), labels(&[("a", "1")]));

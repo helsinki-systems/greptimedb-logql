@@ -12,7 +12,7 @@
 //! Series labels are all labels of a line after the pipeline: stream labels, structured
 //! metadata incl. `detected_level`, and parsed labels (Loki 3). Both paths agree on that.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use super::{
     Engine, QueryError,
@@ -303,6 +303,21 @@ fn series_labels(
 // ---------------------------------------------------------------------------------------------
 // Slow path
 
+/// [`series_labels`] of a line after the pipeline; `by` only reads the labels it keeps.
+fn line_labels(line: &LogLine, grouping: Option<&Grouping>, unwrapped: Option<&str>) -> Labels {
+    match grouping {
+        Some(g) if !g.without => g
+            .labels
+            .iter()
+            .filter_map(|name| {
+                let value = line.get(name).filter(|v| !v.is_empty())?;
+                Some((name.clone(), value.to_owned()))
+            })
+            .collect(),
+        _ => series_labels(line.all_labels(), grouping, unwrapped),
+    }
+}
+
 async fn slow(
     engine: &Engine,
     schema: &Schema,
@@ -341,8 +356,7 @@ async fn slow(
             let labels = if r.op == RangeOp::AbsentOverTime {
                 Labels::new()
             } else {
-                let unwrap_label = r.unwrap.as_ref().map(|u| u.label.as_str());
-                series_labels(line.all_labels(), grouping, unwrap_label)
+                line_labels(&line, grouping, r.unwrap.as_ref().map(|u| u.label.as_str()))
             };
             if let Some(err) = labels.get(ERROR).filter(|e| !e.is_empty() && !keep_errors) {
                 return Err(QueryError::BadRequest(format!(
@@ -351,10 +365,14 @@ async fn slow(
                     format_labels(&labels)
                 )));
             }
-            if !samples.contains_key(&labels) {
-                check_series(samples.len() + 1, engine.limits.max_series)?;
+            let series = samples.len();
+            match samples.entry(labels) {
+                Entry::Occupied(e) => e.into_mut().push((line.ts_ns, value)),
+                Entry::Vacant(e) => {
+                    check_series(series + 1, engine.limits.max_series)?;
+                    e.insert(vec![(line.ts_ns, value)]);
+                }
             }
-            samples.entry(labels).or_default().push((line.ts_ns, value));
         }
     }
     tracing::debug!(
