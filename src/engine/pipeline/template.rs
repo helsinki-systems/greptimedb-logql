@@ -80,12 +80,17 @@ impl Template {
     }
 }
 
-/// Longest string a template or one of its functions may produce.
-const MAX_LEN: usize = 1 << 20;
+/// How much longer than the log line a template's output, or any value in it, may get.
+const MAX_GROWTH: usize = 1 << 20;
 
-fn check_len(len: usize) -> Result<(), String> {
-    if len > MAX_LEN {
-        return Err(format!("template output exceeds {MAX_LEN} bytes"));
+/// Longest string a template may produce for `line`; passing a long line through is fine.
+fn max_len(line: &LogLine) -> usize {
+    line.line.len().saturating_add(MAX_GROWTH)
+}
+
+fn check_len(len: usize, max: usize) -> Result<(), String> {
+    if len > max {
+        return Err(format!("template output exceeds {max} bytes"));
     }
     Ok(())
 }
@@ -109,7 +114,7 @@ fn render(nodes: &[Node], line: &LogLine, out: &mut String) -> Result<(), String
                 render(chosen, line, out)?;
             }
         }
-        check_len(out.len())?;
+        check_len(out.len(), max_len(line))?;
     }
     Ok(())
 }
@@ -555,10 +560,6 @@ impl Pipe {
                     func.call(vals, line)?
                 }
             };
-            // Bounds each result, so nested calls can't compound growth
-            if let Value::Str(s) = &value {
-                check_len(s.len())?;
-            }
             piped = Some(value);
         }
         Ok(piped.unwrap_or(Value::Nil))
@@ -874,7 +875,7 @@ fn title(s: &str) -> String {
 }
 
 /// Go's `strings.Replace`; a negative `n` replaces all.
-fn go_replace(s: &str, old: &str, new: &str, n: i64) -> Result<String, String> {
+fn go_replace(s: &str, old: &str, new: &str, n: i64, max: usize) -> Result<String, String> {
     let n = usize::try_from(n).unwrap_or(usize::MAX);
     // An empty `old` matches before every char and at the end
     let matches = if old.is_empty() {
@@ -885,12 +886,19 @@ fn go_replace(s: &str, old: &str, new: &str, n: i64) -> Result<String, String> {
     check_len(
         s.len()
             .saturating_add(matches.min(n).saturating_mul(new.len())),
+        max,
     )?;
     Ok(s.replacen(old, new, n))
 }
 
-/// `Regex::replace_all`, failing before the result grows past `MAX_LEN`.
-fn regex_replace(re: &Regex, s: &str, repl: &str, expand: bool) -> Result<String, String> {
+/// `Regex::replace_all`, failing before the result grows past `max`.
+fn regex_replace(
+    re: &Regex,
+    s: &str,
+    repl: &str,
+    expand: bool,
+    max: usize,
+) -> Result<String, String> {
     // Each `$` reference expands to at most the whole match
     let refs = if expand { repl.matches('$').count() } else { 0 };
     let mut out = String::new();
@@ -898,7 +906,7 @@ fn regex_replace(re: &Regex, s: &str, repl: &str, expand: bool) -> Result<String
     for caps in re.captures_iter(s) {
         let Some(m) = caps.get(0) else { continue };
         out.push_str(&s[last..m.start()]);
-        check_len(out.len() + repl.len() + refs.saturating_mul(m.len()))?;
+        check_len(out.len() + repl.len() + refs.saturating_mul(m.len()), max)?;
         if expand {
             caps.expand(repl, &mut out);
         } else {
@@ -914,6 +922,7 @@ impl Func {
     #[expect(clippy::too_many_lines, reason = "one arm per function reads best")]
     fn call<'a>(self, vals: Vec<Value<'a>>, line: &'a LogLine) -> Result<Value<'a>, String> {
         let a = Args { func: self, vals };
+        let max = max_len(line);
         let trim_set = |cutset: &str| -> Vec<char> { cutset.chars().collect() };
         Ok(match self {
             Func::Line => {
@@ -952,11 +961,11 @@ impl Func {
             }
             Func::Replace => {
                 a.arity(4)?;
-                owned(go_replace(a.str(0)?, a.str(1)?, a.str(2)?, a.int(3)?)?)
+                owned(go_replace(a.str(0)?, a.str(1)?, a.str(2)?, a.int(3)?, max)?)
             }
             Func::ReplaceAll => {
                 a.arity(3)?;
-                owned(go_replace(a.str(2)?, a.str(0)?, a.str(1)?, -1)?)
+                owned(go_replace(a.str(2)?, a.str(0)?, a.str(1)?, -1, max)?)
             }
             Func::Trunc => {
                 a.arity(2)?;
@@ -980,7 +989,7 @@ impl Func {
                 let n =
                     usize::try_from(a.int(0)?).map_err(|_| "repeat: negative count".to_owned())?;
                 let s = a.str(1)?;
-                check_len(s.len().saturating_mul(n))?;
+                check_len(s.len().saturating_mul(n), max)?;
                 owned(s.repeat(n))
             }
             Func::Default => {
@@ -995,7 +1004,13 @@ impl Func {
             Func::RegexReplaceAll | Func::RegexReplaceAllLiteral => {
                 a.arity(3)?;
                 let (re, s, repl) = (a.regex(0)?, a.str(1)?, a.str(2)?);
-                owned(regex_replace(&re, s, repl, self == Func::RegexReplaceAll)?)
+                owned(regex_replace(
+                    &re,
+                    s,
+                    repl,
+                    self == Func::RegexReplaceAll,
+                    max,
+                )?)
             }
             Func::Count => {
                 a.arity(2)?;
@@ -1006,7 +1021,7 @@ impl Func {
             Func::AlignLeft | Func::AlignRight => {
                 a.arity(2)?;
                 let count = a.int(0)?;
-                check_len(usize::try_from(count).unwrap_or(0))?;
+                check_len(usize::try_from(count).unwrap_or(0), max)?;
                 owned(align(count, a.str(1)?, self == Func::AlignLeft))
             }
             Func::UnixEpoch | Func::UnixEpochMillis | Func::UnixEpochNanos => {
@@ -1451,6 +1466,11 @@ mod tests {
             render(r#"{{ Replace .big "x" "yy" 2 | trunc 5 }}"#, labels).as_deref(),
             Ok("yyyyx")
         );
+        // A long line passes through, the budget only bounds growth
+        let mut long = line(&[]);
+        long.line = "x".repeat(MAX_GROWTH + 10);
+        let template = Template::new("{{ __line__ | trunc 3 }}{{ __line__ | lower }}").unwrap();
+        assert_eq!(template.render(&long), Ok(format!("xxx{}", long.line)));
     }
 
     #[test]
