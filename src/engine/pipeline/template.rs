@@ -584,15 +584,16 @@ impl Operand {
 // ---------------------------------------------------------------------------------------------
 // Functions
 
+/// `"name" | "alias" => Variant`; errors use the first name.
 macro_rules! funcs {
-    ($($name:literal => $variant:ident,)*) => {
+    ($($name:literal $(| $alias:literal)* => $variant:ident,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum Func { $($variant,)* }
 
         impl Func {
             fn lookup(name: &str) -> Result<Self, String> {
                 match name {
-                    $($name => Ok(Func::$variant),)*
+                    $($name $(| $alias)* => Ok(Func::$variant),)*
                     "with" | "range" | "define" | "template" | "block" | "break" | "continue" | "if"
                     | "else" | "end" => Err(format!("unsupported template keyword {name:?}")),
                     _ => Err(format!("function {name:?} not defined or not supported")),
@@ -609,12 +610,9 @@ macro_rules! funcs {
 funcs! {
     "__line__" => Line,
     "__timestamp__" => Timestamp,
-    "ToLower" => ToLower,
-    "lower" => Lower,
-    "ToUpper" => ToUpper,
-    "upper" => Upper,
-    "title" => Title,
-    "Title" => TitleAlias,
+    "lower" | "ToLower" => Lower,
+    "upper" | "ToUpper" => Upper,
+    "title" | "Title" => Title,
     "Replace" => Replace,
     "replace" => ReplaceAll,
     "Trim" => Trim,
@@ -622,8 +620,7 @@ funcs! {
     "TrimRight" => TrimRight,
     "TrimPrefix" => TrimPrefix,
     "TrimSuffix" => TrimSuffix,
-    "TrimSpace" => TrimSpace,
-    "trim" => TrimSpaceSprig,
+    "TrimSpace" | "trim" => TrimSpace,
     "trimAll" => TrimAll,
     "trimPrefix" => TrimPrefixSprig,
     "trimSuffix" => TrimSuffixSprig,
@@ -927,10 +924,10 @@ impl Func {
                 a.arity(0)?;
                 Value::Time(line.ts_ns)
             }
-            Func::ToLower | Func::Lower => return a.map_str(str::to_lowercase),
-            Func::ToUpper | Func::Upper => return a.map_str(str::to_uppercase),
-            Func::Title | Func::TitleAlias => return a.map_str(title),
-            Func::TrimSpace | Func::TrimSpaceSprig => return a.map_str(|s| s.trim().to_owned()),
+            Func::Lower => return a.map_str(str::to_lowercase),
+            Func::Upper => return a.map_str(str::to_uppercase),
+            Func::Title => return a.map_str(title),
+            Func::TrimSpace => return a.map_str(|s| s.trim().to_owned()),
             // Go's strings functions take the string first.
             Func::Trim => {
                 return a.str2(|s, cut| s.trim_matches(trim_set(cut).as_slice()).to_owned());
