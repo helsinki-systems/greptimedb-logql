@@ -127,7 +127,7 @@ async fn lines(client: &Client, schema: &Schema, log: LogExpr) -> Vec<String> {
     );
     let sql = sql::select_lines(schema, &pushed.conditions, ALL, Direction::Forward, 100, 0);
     let rows = client.query(&sql).await.unwrap();
-    sql::decode_lines(schema, &rows)
+    sql::decode_lines(schema, rows)
         .unwrap()
         .into_iter()
         .map(|l| l.line)
@@ -161,7 +161,7 @@ async fn select_lines_and_pushdown() {
         let sql = sql::select_lines(&schema, &[], range, direction, limit, offset);
         let client = client.clone();
         let schema = schema.clone();
-        async move { sql::decode_lines(&schema, &client.query(&sql).await.unwrap()).unwrap() }
+        async move { sql::decode_lines(&schema, client.query(&sql).await.unwrap()).unwrap() }
     };
     let newest = query(Direction::Backward, ALL, 100, 0).await;
     assert_eq!(
@@ -368,7 +368,7 @@ async fn detected_level_matches_rust() {
         ))
         .await
         .unwrap();
-    let rust: Vec<String> = sql::decode_lines(&schema, &rows)
+    let rust: Vec<String> = sql::decode_lines(&schema, rows)
         .unwrap()
         .into_iter()
         .map(|l| l.metadata["detected_level"].clone())
@@ -690,7 +690,7 @@ async fn millisecond_time_index() {
         ))
         .await
         .unwrap();
-    let got = sql::decode_lines(&schema, &rows).unwrap();
+    let got = sql::decode_lines(&schema, rows).unwrap();
     assert_eq!(
         got.iter()
             .map(|l| (l.ts_ns, l.line.as_str()))

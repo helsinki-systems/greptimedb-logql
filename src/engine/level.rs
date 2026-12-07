@@ -42,7 +42,7 @@ pub const FIELDS: &[&str] = &[
     "SEVERITY_TEXT",
 ];
 
-/// Spellings of a level, compared lowercased, and the level they mean.
+/// Spellings of a level, compared case-insensitively, and the level they mean.
 pub const LEVELS: &[(&str, &str)] = &[
     ("trace", "trace"),
     ("trc", "trace"),
@@ -78,43 +78,35 @@ pub const KEYWORD: &str = r#"(?i)(?:^|[ \t\n\[({"'=|])(critical|debug|error|err|
 static LINE_FIELD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(LINE_FIELD).ok());
 static KEYWORD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(KEYWORD).ok());
 
-/// The level a spelling from [`LEVELS`] means.
-fn known(value: &str) -> Option<&'static str> {
-    let lower = value.to_lowercase();
+/// The level a spelling means: one of [`LEVELS`] or, if `short`, [`SHORT_LEVELS`].
+fn known(value: &str, short: bool) -> Option<&'static str> {
+    let short = if short { SHORT_LEVELS } else { &[] };
     LEVELS
         .iter()
-        .find(|(from, _)| *from == lower)
+        .chain(short)
+        .find(|(from, _)| from.eq_ignore_ascii_case(value))
         .map(|(_, to)| *to)
-}
-
-/// A level label's value as Loki normalizes it.
-fn normalize(value: &str) -> String {
-    let lower = value.to_lowercase();
-    known(value)
-        .or_else(|| {
-            SHORT_LEVELS
-                .iter()
-                .find(|(from, _)| *from == lower)
-                .map(|(_, to)| *to)
-        })
-        .map_or_else(|| value.to_owned(), str::to_owned)
 }
 
 /// The level of a line with these stream labels and structured metadata.
 #[must_use]
-pub fn detect(stream: &Labels, metadata: &Labels, line: &str) -> String {
-    let get = |labels: &Labels, name: &str| labels.get(name).filter(|v| !v.is_empty()).cloned();
+pub fn detect<'a>(stream: &'a Labels, metadata: &'a Labels, line: &str) -> &'a str {
+    let get = |labels: &'a Labels, name: &str| {
+        labels
+            .get(name)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    };
     let label = get(metadata, LABEL)
         .or_else(|| FIELDS.iter().find_map(|f| get(stream, f)))
         .or_else(|| FIELDS.iter().find_map(|f| get(metadata, f)));
     if let Some(v) = label {
-        return normalize(&v);
+        return known(v, true).unwrap_or(v);
     }
-    let captured = |re: Option<&Regex>| known(re?.captures(line)?.get(1)?.as_str());
+    let captured = |re: Option<&Regex>| known(re?.captures(line)?.get(1)?.as_str(), false);
     captured(LINE_FIELD_RE.as_ref())
         .or_else(|| captured(KEYWORD_RE.as_ref()))
         .unwrap_or(UNKNOWN)
-        .to_owned()
 }
 
 #[cfg(test)]
@@ -129,7 +121,7 @@ mod tests {
     }
 
     fn line(l: &str) -> String {
-        detect(&Labels::new(), &Labels::new(), l)
+        detect(&Labels::new(), &Labels::new(), l).to_owned()
     }
 
     #[test]

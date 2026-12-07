@@ -17,7 +17,7 @@
 
 mod pushdown;
 
-use std::{collections::BTreeSet, fmt::Write as _, time::Duration};
+use std::{collections::BTreeSet, fmt::Write as _, mem, time::Duration};
 
 use serde_json::Value;
 
@@ -186,13 +186,12 @@ pub fn select_lines(
 
 /// Decodes [`select_lines`]. `stream` holds the non-empty label columns, `metadata` the
 /// structured metadata plus `detected_level`.
-pub fn decode_lines(schema: &Schema, rows: &Rows) -> Result<Vec<LogLine>, Error> {
-    let meta = usize::from(schema.metadata_column.is_some());
-    let labels_at = 2 + meta;
+pub fn decode_lines(schema: &Schema, rows: Rows) -> Result<Vec<LogLine>, Error> {
+    let labels_at = 2 + usize::from(schema.metadata_column.is_some());
+    let width = labels_at + schema.label_columns.len();
     rows.rows
-        .iter()
-        .map(|row| {
-            let width = labels_at + schema.label_columns.len();
+        .into_iter()
+        .map(|mut row| {
             if row.len() != width {
                 return Err(Error::Decode(format!(
                     "expected {width} columns, got {}",
@@ -202,23 +201,23 @@ pub fn decode_lines(schema: &Schema, rows: &Rows) -> Result<Vec<LogLine>, Error>
             let ts_ns = row[0]
                 .as_i64()
                 .ok_or_else(|| Error::Decode(format!("bad timestamp {}", row[0])))?;
-            let line = row[1].as_str().unwrap_or_default().to_owned();
+            let line = take_string(&mut row[1]).unwrap_or_default();
             let stream: Labels = schema
                 .label_columns
                 .iter()
-                .zip(&row[labels_at..])
+                .zip(&mut row[labels_at..])
                 .filter_map(|(name, v)| {
-                    v.as_str()
+                    take_string(v)
                         .filter(|v| !v.is_empty())
-                        .map(|v| (name.clone(), v.to_owned()))
+                        .map(|v| (name.clone(), v))
                 })
                 .collect();
-            let mut metadata = if meta == 1 {
-                decode_metadata(&row[2])?
+            let mut metadata = if labels_at > 2 {
+                decode_metadata(mem::take(&mut row[2]))?
             } else {
                 Labels::new()
             };
-            let level = level::detect(&stream, &metadata, &line);
+            let level = level::detect(&stream, &metadata, &line).to_owned();
             metadata.insert(level::LABEL.to_owned(), level);
             Ok(LogLine {
                 ts_ns,
@@ -231,14 +230,22 @@ pub fn decode_lines(schema: &Schema, rows: &Rows) -> Result<Vec<LogLine>, Error>
         .collect()
 }
 
+/// Moves a string out of `value`; `None` if it isn't one.
+fn take_string(value: &mut Value) -> Option<String> {
+    match mem::take(value) {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
+}
+
 /// The structured metadata JSON object; non-string values keep their JSON text.
-fn decode_metadata(value: &Value) -> Result<Labels, Error> {
+fn decode_metadata(value: Value) -> Result<Labels, Error> {
     let object = match value {
         Value::Null => return Ok(Labels::new()),
         Value::Object(o) => o,
         Value::String(s) => {
             return decode_metadata(
-                &serde_json::from_str(s).map_err(|e| Error::Decode(e.to_string()))?,
+                serde_json::from_str(&s).map_err(|e| Error::Decode(e.to_string()))?,
             );
         }
         v => {
@@ -248,12 +255,10 @@ fn decode_metadata(value: &Value) -> Result<Labels, Error> {
         }
     };
     Ok(object
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-            )
+        .into_iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => (k, s),
+            v => (k, v.to_string()),
         })
         .collect())
 }
@@ -584,7 +589,7 @@ fn split_labels<'a>(
     let mut metadata = Labels::new();
     for (name, v) in rows.columns.iter().zip(&row[..n]) {
         if name == METADATA_ALIAS {
-            metadata = decode_metadata(v)?;
+            metadata = decode_metadata(v.clone())?;
         } else if let Some(v) = v.as_str().filter(|v| !v.is_empty()) {
             labels.insert(name.clone(), v.to_owned());
         }

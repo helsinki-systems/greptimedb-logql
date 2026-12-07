@@ -71,7 +71,7 @@ impl<'a> Scan<'a> {
             max,
             skip,
         );
-        let lines = sql::decode_lines(self.schema, &self.client.query(&sql).await?)?;
+        let lines = sql::decode_lines(self.schema, self.client.query(&sql).await?)?;
         self.queries += 1;
         self.rows += lines.len();
         self.done = lines.len() < max;
