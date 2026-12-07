@@ -56,7 +56,11 @@ enum Operand {
 impl Template {
     pub(super) fn new(src: &str) -> Result<Self, String> {
         let tokens = lex(src)?;
-        let mut parser = Parser { tokens, pos: 0 };
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+        };
         let (nodes, end) = parser.list()?;
         match end {
             Closing::Eof => Ok(Self { nodes }),
@@ -305,9 +309,24 @@ enum Closing {
 struct Parser {
     tokens: Vec<Tok>,
     pos: usize,
+    /// Nesting of parentheses and `{{if}}`s
+    depth: usize,
 }
 
+/// Parsing, rendering and dropping recurse, so this keeps them from overflowing the stack.
+const MAX_DEPTH: usize = 64;
+
 impl Parser {
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("template is nested too deeply".to_owned());
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.tokens.get(self.pos)
     }
@@ -342,7 +361,7 @@ impl Parser {
                 Some(Tok::Open) => {
                     if self.keyword("if") {
                         let cond = self.pipe_until_close()?;
-                        nodes.push(self.if_branches(cond)?);
+                        nodes.push(self.nested(|p| p.if_branches(cond))?);
                     } else if self.keyword("else") {
                         if self.keyword("if") {
                             return Ok((nodes, Closing::ElseIf(self.pipe_until_close()?)));
@@ -447,7 +466,7 @@ impl Parser {
             Some(Tok::Int(i)) => Operand::Int(i),
             Some(Tok::Float(f)) => Operand::Float(f),
             Some(Tok::LParen) => {
-                let pipe = self.pipe()?;
+                let pipe = self.nested(Self::pipe)?;
                 self.expect(&Tok::RParen)?;
                 Operand::Pipe(Box::new(pipe))
             }
@@ -1405,6 +1424,20 @@ mod tests {
         ] {
             assert!(Template::new(src).is_err(), "{src}");
         }
+    }
+
+    #[test]
+    fn rejects_deep_nesting() {
+        let parens = format!("{{{{{}1{}}}}}", "(".repeat(10_000), ")".repeat(10_000));
+        let ifs = format!("{}x{}", "{{if 1}}".repeat(10_000), "{{end}}".repeat(10_000));
+        for src in [parens, ifs] {
+            let err = Template::new(&src).expect_err(&src[..20]);
+            assert!(err.contains("too deeply"), "{err}");
+        }
+        assert_eq!(
+            render("{{ ((1)) }}{{if 1}}{{if 1}}x{{end}}{{end}}", &[]).as_deref(),
+            Ok("1x")
+        );
     }
 
     #[test]

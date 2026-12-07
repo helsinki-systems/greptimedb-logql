@@ -29,6 +29,10 @@ impl ParseError {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
+/// Maximum depth of the syntax tree, counting parentheses. Every pass over the tree recurses, so
+/// this keeps deep (`((((…))))`) or long (`a="1" or a="1" or …`) queries from overflowing the stack.
+const MAX_DEPTH: usize = 64;
+
 /// Parses a full LogQL query.
 pub fn parse(input: &str) -> Result<Expr> {
     let mut p = Parser::new(input)?;
@@ -174,6 +178,8 @@ struct Parser {
     toks: Vec<Token>,
     /// Index of the next token, never past the final `Eof`
     i: usize,
+    /// Current recursion depth of `expr`, `log_range` and `label_filter`
+    nesting: usize,
 }
 
 impl Parser {
@@ -181,7 +187,25 @@ impl Parser {
         Ok(Self {
             toks: lex(input)?,
             i: 0,
+            nesting: 0,
         })
+    }
+
+    /// Runs `f` one level deeper, failing past `MAX_DEPTH`.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.check_depth(1)?;
+        self.nesting += 1;
+        let result = f(self);
+        self.nesting -= 1;
+        result
+    }
+
+    /// Fails if a subtree of `depth` at the current nesting exceeds `MAX_DEPTH`.
+    fn check_depth(&self, depth: usize) -> Result<()> {
+        if self.nesting + depth > MAX_DEPTH {
+            return Err(ParseError::new(self.pos(), "query is nested too deeply"));
+        }
+        Ok(())
     }
 
     fn peek(&self) -> &Tok {
@@ -296,7 +320,15 @@ impl Parser {
 
     /// Binary operators by precedence climbing; operands bind tighter than `min_prec`.
     fn expr(&mut self, min_prec: u8) -> Result<Node> {
+        self.nested(|p| p.binary_expr(min_prec))
+    }
+
+    fn binary_expr(&mut self, min_prec: u8) -> Result<Node> {
         let mut lhs = self.primary()?;
+        let mut depth = match &lhs {
+            Node::Log(log, _) => pipeline_depth(&log.pipeline),
+            Node::Sample(sample) => sample_depth(sample),
+        };
         while let Some(op) = binary_op(self.peek()) {
             let prec = precedence(op);
             if prec < min_prec {
@@ -316,6 +348,8 @@ impl Parser {
             // `^` is right-associative, everything else left-associative
             let rhs_min = if op == BinaryOp::Pow { prec } else { prec + 1 };
             let rhs = self.expr(rhs_min)?.into_sample()?;
+            depth = 1 + depth.max(sample_depth(&rhs));
+            self.check_depth(depth)?;
             lhs = Node::Sample(SampleExpr::Binary(Box::new(BinaryExpr {
                 op,
                 return_bool,
@@ -488,7 +522,7 @@ impl Parser {
     /// `{…} | stages [5m] offset 1h`, `{…}[5m] | stages`, `({…} | stages)[5m]`
     fn log_range(&mut self) -> Result<LogRange> {
         if self.eat(&Tok::LParen) {
-            let mut inner = self.log_range()?;
+            let mut inner = self.nested(Self::log_range)?;
             self.expect(&Tok::RParen)?;
             if inner.range.is_none() {
                 (inner.range, inner.offset) = self.range_offset()?;
@@ -816,9 +850,16 @@ impl Parser {
 
     /// `or` of `and`s; `,`, `and` and plain whitespace all mean `and`.
     fn label_filter(&mut self) -> Result<LabelFilter> {
+        self.nested(Self::label_filter_or)
+    }
+
+    fn label_filter_or(&mut self) -> Result<LabelFilter> {
         let mut lhs = self.label_filter_and()?;
+        let mut depth = filter_depth(&lhs);
         while self.eat_kw("or") {
             let rhs = self.label_filter_and()?;
+            depth = 1 + depth.max(filter_depth(&rhs));
+            self.check_depth(depth)?;
             lhs = LabelFilter::Or(Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -826,6 +867,7 @@ impl Parser {
 
     fn label_filter_and(&mut self) -> Result<LabelFilter> {
         let mut lhs = self.label_filter_atom()?;
+        let mut depth = filter_depth(&lhs);
         loop {
             let juxtaposed = *self.peek() == Tok::LParen
                 || (matches!(self.peek(), Tok::Ident(kw) if kw != "or")
@@ -834,6 +876,8 @@ impl Parser {
                 return Ok(lhs);
             }
             let rhs = self.label_filter_atom()?;
+            depth = 1 + depth.max(filter_depth(&rhs));
+            self.check_depth(depth)?;
             lhs = LabelFilter::And(Box::new(lhs), Box::new(rhs));
         }
     }
@@ -944,4 +988,34 @@ fn is_comparison(tok: &Tok) -> bool {
             | Tok::Lt
             | Tok::Le
     )
+}
+
+// Depths of already-checked subtrees, so recursing is safe.
+
+fn sample_depth(sample: &SampleExpr) -> usize {
+    1 + match sample {
+        SampleExpr::Binary(b) => sample_depth(&b.lhs).max(sample_depth(&b.rhs)),
+        SampleExpr::Vector(v) => sample_depth(&v.inner),
+        SampleExpr::LabelReplace(l) => sample_depth(&l.inner),
+        SampleExpr::Range(r) => {
+            let post = r.unwrap.iter().flat_map(|u| &u.post_filters);
+            pipeline_depth(&r.log.pipeline).max(post.map(filter_depth).max().unwrap_or(0))
+        }
+        SampleExpr::Literal(_) | SampleExpr::VectorLiteral(_) => 0,
+    }
+}
+
+fn pipeline_depth(pipeline: &[Stage]) -> usize {
+    let filters = pipeline.iter().filter_map(|stage| match stage {
+        Stage::LabelFilter(filter) => Some(filter_depth(filter)),
+        _ => None,
+    });
+    filters.max().unwrap_or(0)
+}
+
+fn filter_depth(filter: &LabelFilter) -> usize {
+    match filter {
+        LabelFilter::And(a, b) | LabelFilter::Or(a, b) => 1 + filter_depth(a).max(filter_depth(b)),
+        _ => 1,
+    }
 }

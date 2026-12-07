@@ -366,3 +366,44 @@ fn entry_points_reject_other_kinds() {
     );
     assert!(parse_log_expr(r#"rate({a="b"}[1m])"#).is_err());
 }
+
+#[test]
+fn rejects_deep_queries() {
+    // On a tokio worker's 2 MiB stack, to show that parsing, printing and dropping don't recurse
+    // unbounded (debug builds take up to ~17 KiB per level)
+    let run = || {
+        let nest = |open: &str, inner: &str, close: &str| {
+            format!("{}{inner}{}", open.repeat(1000), close.repeat(1000))
+        };
+        let deep = [
+            nest("(", "1", ")"),
+            nest("sum(", "vector(1)", ")"),
+            nest("label_replace(", "vector(1)", r#", "a", "b", "c", "d")"#),
+            format!("count_over_time({}[1m])", nest("(", r#"{a="b"}"#, ")")),
+            format!(r#"{{a="b"}} | {}"#, nest("(", r#"x="1""#, ")")),
+            format!(r#"{{a="b"}} | x="1"{}"#, r#" or x="1""#.repeat(10_000)),
+            format!(r#"{{a="b"}} | x="1"{}"#, r#", x="1""#.repeat(10_000)),
+            format!("1{}", " + 1".repeat(10_000)),
+            format!("1{}", " ^ 1".repeat(10_000)),
+        ];
+        for q in deep {
+            let err = parse(&q).expect_err(&q[..30]);
+            assert!(err.msg.contains("too deeply"), "{}: {err}", &q[..30]);
+        }
+
+        let ok = format!(
+            "{}rate({{a=\"b\"}} | x=\"1\"{} [1m]){}",
+            "sum(".repeat(25),
+            r#" or x="1""#.repeat(25),
+            ")".repeat(25)
+        );
+        let expr = parse(&ok).unwrap();
+        assert_eq!(parse(&expr.to_string()), Ok(expr));
+    };
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
