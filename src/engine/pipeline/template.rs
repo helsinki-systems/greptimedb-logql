@@ -11,6 +11,7 @@ use regex::Regex;
 
 use crate::{
     engine::line::LogLine,
+    logql::go_unquote,
     units::{NANOS_PER_SEC, civil_from_days, days_from_civil, f64_to_i64, i64_to_f64, parse_float},
 };
 
@@ -206,7 +207,10 @@ fn lex_action<'s>(mut s: &'s str, toks: &mut Vec<Tok>) -> Result<(&'s str, bool)
             '|' => (Tok::Bar, 1),
             '(' => (Tok::LParen, 1),
             ')' => (Tok::RParen, 1),
-            '"' => quoted(s)?,
+            '"' => {
+                let (value, len) = go_unquote(s).map_err(|e| e.msg)?;
+                (Tok::Str(value), len)
+            }
             '`' => {
                 let end = s[1..].find('`').ok_or("unterminated raw string")?;
                 (Tok::Str(s[1..=end].to_owned()), end + 2)
@@ -268,44 +272,6 @@ fn number(s: &str) -> Result<Tok, String> {
     parse_float(s)
         .map(Tok::Float)
         .map_err(|_| format!("bad number syntax: {s:?}"))
-}
-
-/// A Go interpreted string literal at the start of `s`, and its length.
-fn quoted(s: &str) -> Result<(Tok, usize), String> {
-    let mut out = String::new();
-    let mut chars = s.char_indices().skip(1);
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => return Ok((Tok::Str(out), i + 1)),
-            '\n' => break,
-            '\\' => {
-                let (_, e) = chars.next().ok_or("unterminated string")?;
-                let mut hex = |n: usize| -> Result<char, String> {
-                    let digits: String = chars.by_ref().take(n).map(|(_, c)| c).collect();
-                    u32::from_str_radix(&digits, 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .ok_or_else(|| format!("invalid escape \\{e}{digits}"))
-                };
-                out.push(match e {
-                    'a' => '\u{7}',
-                    'b' => '\u{8}',
-                    'f' => '\u{c}',
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    'v' => '\u{b}',
-                    '\\' | '"' => e,
-                    'x' => hex(2)?,
-                    'u' => hex(4)?,
-                    'U' => hex(8)?,
-                    _ => return Err(format!("unsupported escape \\{e} in string")),
-                });
-            }
-            c => out.push(c),
-        }
-    }
-    Err("unterminated string".to_owned())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1419,6 +1385,8 @@ mod tests {
             ),
             ("{{ .5 }} {{ 1e-5 }} {{ -3 }}", "0.5 1e-05 -3"),
             ("{{ `raw \\n` }}", "raw \\n"),
+            // Byte escapes, as in Go
+            (r#"{{ "\101\xc3\xa9\u00e9" }}"#, "Aéé"),
             (
                 "{{ addf .n 0.5 }} {{ divf 1 4 }} {{ mulf 1e6 1e3 }}",
                 "5.5 0.25 1e+09",

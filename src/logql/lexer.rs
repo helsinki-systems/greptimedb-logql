@@ -120,6 +120,16 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
     }
 }
 
+/// Unquotes the Go interpreted string literal at the start of `s`: its value and length.
+pub(crate) fn go_unquote(s: &str) -> Result<(String, usize), ParseError> {
+    let mut lexer = Lexer { src: s, pos: 0 };
+    if !lexer.eat('"') {
+        return Err(ParseError::new(0, "expected a string"));
+    }
+    let value = lexer.quoted(0)?;
+    Ok((value, lexer.pos))
+}
+
 #[derive(Debug)]
 struct Lexer<'a> {
     src: &'a str,
