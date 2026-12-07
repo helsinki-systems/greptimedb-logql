@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{CompileError, ERR_JSON, LogLine, flatten_name, set_err, set_extracted, set_parsed};
 
-/// Deeper documents are rejected instead of risking the stack.
+/// The reader rejects deeper documents instead of risking a stack overflow.
 const MAX_DEPTH: usize = 256;
 
 pub(super) type Fields<'a> = Vec<(Cow<'a, str>, Value<'a>)>;
@@ -24,7 +24,8 @@ pub(super) enum Value<'a> {
 }
 
 impl Value<'_> {
-    /// A scalar as a label value: strings unescaped, numbers as written; `None` for the rest.
+    /// A scalar as a label value, with strings unescaped and numbers as written. `None` for the
+    /// rest.
     pub(super) fn scalar(&self) -> Option<String> {
         match self {
             Value::String(s) => Some(clean_string(s)),
@@ -464,8 +465,8 @@ fn extract_all(line: &mut LogLine) {
     line.line = text;
 }
 
-/// `| unpack`: string fields become labels and `_entry` replaces the line. Without `_entry` the
-/// line is left alone, like Loki.
+/// `| unpack` turns string fields into labels, and `_entry` replaces the line. Without `_entry`
+/// the line is left alone, like Loki.
 pub(super) fn unpack(line: &mut LogLine) {
     if line.line.is_empty() {
         return;

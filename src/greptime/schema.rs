@@ -127,8 +127,8 @@ impl Schema {
     }
 }
 
-/// Caches the schema; labels appear as GreptimeDB adds columns, so it refreshes after
-/// `schema_refresh`. Cheap to clone.
+/// Caches the schema and reloads it after `schema_refresh`, because GreptimeDB adds a column
+/// for each new label. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct SchemaCache {
     inner: Arc<Inner>,
@@ -138,7 +138,7 @@ pub struct SchemaCache {
 struct Inner {
     client: Client,
     cfg: GreptimeConfig,
-    /// Last good schema and when it was (re)validated
+    /// Last good schema and the time of the last reload attempt
     cached: Mutex<Option<(Instant, Arc<Schema>)>>,
 }
 

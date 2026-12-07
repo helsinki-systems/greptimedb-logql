@@ -216,7 +216,7 @@ fn logfmt() {
     run("| logfmt --keep-empty", &mut l);
     assert_eq!(l.parsed, labels(&[("a", ""), ("b", "")]));
 
-    // Params: only the requested keys, renamed, and empty when missing.
+    // With params only the requested keys come out, renamed, and empty when missing.
     let mut l = with_stream("level=info msg=hi took=5ms", &[("msg", "x")]);
     run(r#"| logfmt lvl="level", msg, gone="nope""#, &mut l);
     assert_eq!(
@@ -328,7 +328,7 @@ fn numeric_label_filters() {
         ("took < 1.5s", false, None),
         ("size > 1999B", true, None),
         ("size == 2KiB", false, None),
-        // Loki: a value that doesn't convert sets the error and the line passes.
+        // In Loki a value that doesn't convert sets the error and the line passes.
         ("bad > 1", true, Some("LabelFilterErr")),
         ("status > 0s", true, Some("LabelFilterErr")),
         ("status < 500 and bad > 1", false, Some("LabelFilterErr")),

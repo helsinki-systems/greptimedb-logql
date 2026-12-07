@@ -24,7 +24,7 @@ const HOUR: TimeRange = TimeRange {
     end_ns: T0 + 3600 * SEC,
 };
 
-/// Services like Drilldown sees them: logfmt and json lines, structured metadata.
+/// Services as Drilldown sees them: logfmt and json lines with structured metadata.
 async fn drilldown(name: &str, limits: Limits) -> Option<Engine> {
     let cfg = config(name)?;
     push(
@@ -407,7 +407,7 @@ async fn parsed_labels_fill_empty_label_columns() {
         texts(&got(r#"{app="x"} | json | level="""#).await),
         ["level=error msg=c"]
     );
-    // The stream label wins over the parsed one (which becomes `level_extracted`).
+    // The stream label wins. The parsed one becomes `level_extracted`.
     assert_eq!(
         texts(&got(r#"{app=~"x|y"} | json | level="info""#).await),
         [r#"{"level":"error"}"#]
@@ -458,7 +458,7 @@ async fn fast_and_slow_paths_agree() {
     let Some(e) = drilldown("paths", Limits::default()).await else {
         return;
     };
-    // `{P}` becomes nothing (SQL does everything) or `| decolorize` (lines go through Rust).
+    // `{P}` becomes nothing, so SQL does all the work, or `| decolorize`, which runs in Rust.
     let queries = [
         r#"count_over_time({service_name="api"}{P}[1m])"#,
         r#"sum by (detected_level) (count_over_time({service_name="api"}{P}[1m]))"#,
@@ -593,7 +593,7 @@ async fn metric_operations() {
     let got = vector(&e, r#"label_replace(sum by (cluster) (count_over_time({service_name="api"}[1h])), "env", "$1", "cluster", "(p.*)")"#, 3600).await;
     assert_eq!(got[1].0, labels(&[("cluster", "prod"), ("env", "prod")]));
 
-    // Errors fail metric queries unless the query drops them or groups them away (like Loki).
+    // Like in Loki, errors fail metric queries unless the query drops them or groups them away.
     let err = query(
         &e,
         r#"count_over_time({service_name="api"} | json [1h])"#,

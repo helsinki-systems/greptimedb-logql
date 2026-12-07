@@ -321,8 +321,8 @@ fn entry_points_reject_other_kinds() {
 
 #[test]
 fn rejects_deep_queries() {
-    // On a tokio worker's 2 MiB stack, to show that parsing and dropping don't recurse
-    // unbounded (debug builds take up to ~17 KiB per level)
+    // Runs on a tokio worker's 2 MiB stack to show that parsing and dropping recurse a bounded
+    // number of levels. Debug builds use up to about 17 KiB per level.
     let run = || {
         let nest = |open: &str, inner: &str, close: &str| {
             format!("{}{inner}{}", open.repeat(1000), close.repeat(1000))

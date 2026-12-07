@@ -8,9 +8,9 @@
 //! 5. the leftmost level keyword in the line ([`KEYWORD`])
 //! 6. `unknown`
 //!
-//! 1-3 are normalized: known spellings become the level, other values stay as they are.
-//! Unlike Loki, 4 is a regex instead of a JSON/logfmt parse, and OTLP severity numbers are
-//! ignored.
+//! Steps 1 to 3 normalize the value. Known spellings become the level, other values stay as
+//! they are. Unlike Loki, step 4 uses a regex instead of a JSON or logfmt parse, and OTLP
+//! severity numbers are ignored.
 //!
 //! SQL (`sql::detected_level`) and [`detect`] must agree, so both build on the tables and
 //! regexes here. GreptimeDB evaluates regexes with the same `regex` crate.
@@ -24,8 +24,8 @@ use super::line::Labels;
 pub const LABEL: &str = "detected_level";
 pub const UNKNOWN: &str = "unknown";
 
-/// Labels naming the level, by priority: Loki's defaults without `log.level`, which can't be a
-/// label column (and `json_get_string` would read it as a path).
+/// Labels naming the level, by priority. These are Loki's defaults without `log.level`, which
+/// can't be a label column and which `json_get_string` would read as a path.
 pub const FIELDS: &[&str] = &[
     "level",
     "LEVEL",
@@ -78,7 +78,7 @@ pub const KEYWORD: &str = r#"(?i)(?:^|[ \t\n\[({"'=|])(critical|debug|error|err|
 static LINE_FIELD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(LINE_FIELD).ok());
 static KEYWORD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(KEYWORD).ok());
 
-/// The level a spelling means: one of [`LEVELS`] or, if `short`, [`SHORT_LEVELS`].
+/// The level a spelling means, looked up in [`LEVELS`] and, if `short`, in [`SHORT_LEVELS`].
 fn known(value: &str, short: bool) -> Option<&'static str> {
     let short = if short { SHORT_LEVELS } else { &[] };
     LEVELS

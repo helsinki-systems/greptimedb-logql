@@ -104,7 +104,7 @@ fn binary_op(tok: &Tok) -> Option<BinaryOp> {
     })
 }
 
-/// `QuantileOverTime`'s parameter is filled in by the parser.
+/// `QuantileOverTime` gets a placeholder parameter that the caller fills in.
 fn range_op(name: &str) -> Option<RangeOp> {
     Some(match name {
         "count_over_time" => RangeOp::CountOverTime,
@@ -126,7 +126,7 @@ fn range_op(name: &str) -> Option<RangeOp> {
     })
 }
 
-/// `Topk`'s and `Bottomk`'s parameter is filled in by the parser.
+/// `Topk` and `Bottomk` get a placeholder parameter that the caller fills in.
 fn vector_op(name: &str) -> Option<VectorOp> {
     Some(match name {
         "sum" => VectorOp::Sum,

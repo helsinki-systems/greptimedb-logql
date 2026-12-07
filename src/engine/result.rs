@@ -13,9 +13,9 @@ use crate::{
 /// Parameters shared by instant and range queries. Times are unix nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryParams {
-    /// Range start (inclusive); for instant queries equal to `end_ns`
+    /// Inclusive range start. Instant queries set it to `end_ns`.
     pub start_ns: i64,
-    /// Range end (exclusive for log queries); the evaluation time of instant queries
+    /// Range end, exclusive for log queries. Instant queries evaluate at this time.
     pub end_ns: i64,
     /// Resolution of range metric queries; ignored for log and instant queries
     pub step: Duration,
@@ -55,7 +55,7 @@ pub struct Sample {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldSummary {
     pub label: String,
-    /// Loki's type name: `string int float boolean duration bytes`
+    /// Loki's type name, one of `string int float boolean duration bytes`
     pub field_type: &'static str,
     pub cardinality: u64,
     /// `json`/`logfmt`; empty for structured metadata

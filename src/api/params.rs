@@ -88,7 +88,8 @@ impl Params {
         )?)
     }
 
-    /// The stream selector of the `query` parameter (a pipeline is ignored); `None` without one.
+    /// The stream selector of the `query` parameter, ignoring any pipeline. `None` without a
+    /// `query`.
     pub(crate) fn selector(&self) -> Result<Option<Vec<Matcher>>, ApiError> {
         self.get("query")
             .map(|q| Ok(logql::parse_log_expr(q)?.selector))
@@ -162,8 +163,8 @@ pub(crate) fn now_ns() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
-/// Loki's `parseTimestamp`: with a `.` float seconds (to the millisecond); an integer of up to
-/// 10 digits is seconds, longer ones nanoseconds; anything else RFC 3339.
+/// Loki's `parseTimestamp`. A value with a `.` is float seconds, kept to the millisecond. An
+/// integer of up to 10 digits is seconds, a longer one nanoseconds. Anything else is RFC 3339.
 pub(crate) fn parse_timestamp(v: &str) -> Option<i64> {
     if v.contains('.')
         && let Ok(secs) = v.parse::<f64>()

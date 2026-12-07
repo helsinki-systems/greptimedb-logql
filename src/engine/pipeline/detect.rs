@@ -100,13 +100,13 @@ impl DetectedField {
     }
 }
 
-/// The fields of a line: structured metadata, then what `json` (or, when the line isn't a JSON
-/// object, `logfmt`) extracts, then labels a query's parsers already put in `parsed`. Names
+/// The fields of a line, in this order: structured metadata, what `json` extracts (`logfmt` if
+/// the line isn't a JSON object), and labels a query's parsers already put in `parsed`. Names
 /// clashing with stream labels get Loki's `_extracted` suffix.
 ///
-/// Callers aggregate across lines: Loki merges entries by label (a field seen in metadata and
-/// json reports `parsers: ["json"]`), counts distinct values for the cardinality and takes the
-/// type of the last value it inspected.
+/// Callers aggregate across lines. Loki merges entries by label, so a field seen in metadata
+/// and json reports `parsers: ["json"]`. It counts distinct values for the cardinality and
+/// takes the type of the last value it inspected.
 #[must_use]
 pub fn detect_fields(line: &LogLine) -> Vec<DetectedField> {
     let mut fields: Vec<DetectedField> = line

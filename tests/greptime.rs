@@ -629,7 +629,7 @@ async fn millisecond_time_index() {
         ("ts", TimeUnit::Millisecond, None)
     );
 
-    // 2.5s inclusive .. 2.6s exclusive, with sub-millisecond bounds rounded correctly.
+    // From 2.5s inclusive to 2.6s exclusive, with sub-millisecond bounds rounded correctly.
     let range = TimeRange {
         start_ns: 2_499_999_999,
         end_ns: 2_600_000_000,

@@ -1,8 +1,9 @@
 //! Evaluates pipeline stages on single lines, for the stages SQL can't express.
 //!
-//! Semantics follow Loki's `pkg/logql/log`. Labels live in the line's three maps: parsers,
-//! `label_format` and errors write `parsed`; `drop`/`keep` remove from all three. Errors are the
-//! parsed labels `__error__` and `__error_details__`, and like in Loki they don't drop the line.
+//! Semantics follow Loki's `pkg/logql/log`. Labels live in the line's three maps. Parsers,
+//! `label_format` and errors write `parsed`, while `drop` and `keep` remove from all three.
+//! Errors are the parsed labels `__error__` and `__error_details__`, and like in Loki they don't
+//! drop the line.
 
 mod detect;
 mod json;
@@ -261,8 +262,8 @@ fn flatten_name(path: &[&str]) -> String {
     out
 }
 
-/// Sets a label a parser extracted: renamed with `_extracted` when a stream label or structured
-/// metadata holds the name, skipped when an earlier parser already set it (the first value wins).
+/// Sets a label a parser extracted. The name gets `_extracted` appended when a stream label or
+/// structured metadata holds it. An earlier parser's value wins over this one.
 fn set_extracted(line: &mut LogLine, name: String, value: String) {
     if name.is_empty() {
         return;
@@ -386,11 +387,11 @@ impl Filter {
         })
     }
 
-    /// Like Loki: a missing label fails a numeric comparison; a value that doesn't convert sets
-    /// `__error__` (unless one is set already) and passes, so `| __error__=""` can drop it.
+    /// Like in Loki, a missing label fails a numeric comparison. A value that doesn't convert
+    /// sets `__error__`, unless one is set already, and passes, so `| __error__=""` can drop it.
     fn process(&self, line: &mut LogLine) -> bool {
         match self {
-            // `and` evaluates both sides, either may set an error.
+            // `and` evaluates both sides, since either may set an error.
             Self::And(a, b) => {
                 let left = a.process(line);
                 b.process(line) && left

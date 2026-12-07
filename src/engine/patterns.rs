@@ -35,7 +35,7 @@ const MAX_PATTERNS: usize = 300;
 /// Smallest bucket, Loki's `TimeResolution`.
 const MIN_STEP: Duration = Duration::from_secs(10);
 
-// Drain settings: Loki's `DefaultConfig` and limits in `train`.
+// Drain settings, from Loki's `DefaultConfig` and the limits in `train`.
 const WILDCARD: &str = "<_>";
 /// `similar tokens / tokens` a line needs to join a cluster
 const SIM_THRESHOLD: (usize, usize) = (3, 10);
@@ -135,12 +135,12 @@ fn patterns(mut lines: Vec<Sampled>, step: Duration) -> Vec<Pattern> {
     out
 }
 
-/// Bucket width: `step`, at least [`MIN_STEP`].
+/// Bucket width, which is `step` but at least [`MIN_STEP`].
 fn step_ns(step: Duration) -> i64 {
     i64::try_from(step.max(MIN_STEP).as_nanos()).unwrap_or(i64::MAX)
 }
 
-/// Loki's pattern level: the lowercased `detected_level` if it's a known level, else
+/// Loki's pattern level, which is the lowercased `detected_level` if it's a known level, else
 /// `unknown`.
 fn level_of(line: &LogLine) -> &'static str {
     let detected = line.metadata.get(level::LABEL).map_or("", String::as_str);
@@ -198,8 +198,8 @@ fn pieces(word: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// `=` and punctuation except `_-.:/`. Symbols such as `<+|$` stay in tokens like in Loki;
-/// unlike Loki, so does non-ASCII punctuation.
+/// Whether `c` splits tokens. That is `=` and other ASCII punctuation except `_-.:/`. Symbols
+/// such as `<+|$` stay in tokens, like in Loki. Unlike in Loki, non-ASCII punctuation stays too.
 fn is_delimiter(c: char) -> bool {
     c.is_ascii_punctuation() && !"_-.:/$+<>^`|~".contains(c)
 }
@@ -209,7 +209,7 @@ fn is_delimiter_token(token: &str) -> bool {
     chars.next().is_some_and(is_delimiter) && chars.next().is_none()
 }
 
-/// The root's key for lines of `n` tokens: `n` as text.
+/// The root's key for lines of `n` tokens, which is `n` as text.
 fn count_key(n: usize) -> &'static str {
     static KEYS: LazyLock<Vec<String>> =
         LazyLock::new(|| (0..=MAX_TOKENS).map(|n| n.to_string()).collect());
@@ -236,7 +236,7 @@ struct Drain {
 #[derive(Debug, Default)]
 struct Node {
     children: Vec<(String, usize)>,
-    /// Clusters at a leaf; may hold evicted ones
+    /// Clusters at a leaf, possibly including evicted ones
     clusters: Vec<usize>,
 }
 
@@ -395,8 +395,9 @@ impl Drain {
     /// The cluster's tokens with their spaces, `<_>` for those that vary. Any token containing
     /// `<`, like `<_>` itself, renders as `<_>`, since it could read as a capture.
     ///
-    /// Only words vary, so a wildcard's text never holds a space or punctuation, while the text
-    /// after it starts with one: `|>` (which takes the first match of each literal) matches.
+    /// Only words vary, so a wildcard's text never holds a space or punctuation, and the text
+    /// after it starts with one. `|>` takes the first match of each literal, so it matches the
+    /// cluster's lines.
     fn pattern(&self, id: usize) -> Option<String> {
         let cluster = self.clusters.get(&id)?;
         let mut out = String::new();
@@ -421,7 +422,7 @@ mod tests {
         (drain, ids)
     }
 
-    /// The distinct patterns of `lines` (in order of first appearance).
+    /// The distinct patterns of `lines`, in order of first appearance.
     fn patterns_of(lines: &[String]) -> Vec<String> {
         let (drain, ids) = train(lines);
         let mut out: Vec<String> = Vec::new();

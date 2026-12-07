@@ -1,6 +1,8 @@
 //! Go-compatible value parsing, so queries, filters and flags accept what Loki accepts:
 //! `strconv.ParseFloat`, `time.ParseDuration`, Prometheus' `model.ParseDuration` and
-//! go-humanize's `ParseBytes`. Plus civil-date math and lossy numeric casts.
+//! go-humanize's `ParseBytes`. Also civil-date math and lossy numeric casts. The duration and
+//! byte parsers are adapted from Go (BSD-3-Clause), Prometheus (Apache-2.0) and go-humanize (MIT),
+//! see `THIRD_PARTY_NOTICES`.
 
 use std::time::Duration;
 

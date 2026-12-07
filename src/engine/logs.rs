@@ -1,4 +1,4 @@
-//! Log queries: SQL selects the lines, the Rust pipeline runs the stages SQL couldn't.
+//! Log queries. SQL selects the lines and the Rust pipeline runs the stages SQL can't.
 
 use super::{
     Engine, QueryError, QueryParams,
@@ -93,7 +93,7 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// A log query compiled once, before anything runs: an invalid regex or template fails here.
+/// A log query compiled once before anything runs, so an invalid regex or template fails here.
 /// Live tailing reuses it for every poll.
 #[derive(Debug)]
 pub struct Prepared {
@@ -126,7 +126,7 @@ pub(super) async fn select(
     mut keep: impl FnMut(&LogLine) -> bool,
 ) -> Result<Vec<LogLine>, QueryError> {
     let pushed = sql::pushdown(schema, query);
-    // Without stages left every row is kept, so one query of `limit` rows does it.
+    // Without stages left every row is kept, so one query of `limit` rows is enough.
     let page = if pushed.remaining.is_empty() {
         limit
     } else {
@@ -167,8 +167,8 @@ pub(super) async fn select(
     Ok(out)
 }
 
-/// A log query: up to `limit` (capped at `max_entries`) lines across all streams in
-/// `[start, end)`, in `direction` order.
+/// Runs a log query. Returns up to `limit` lines, capped at `max_entries`, across all streams
+/// in `[start, end)`, in `direction` order.
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,

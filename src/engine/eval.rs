@@ -88,9 +88,9 @@ pub(super) enum Value {
     Vector(Vec<Track>),
 }
 
-/// The range aggregations of `expr` in evaluation order, with their effective grouping: their
-/// own, else the one a parent `sum` injects (Loki's `canInjectVectorGrouping`; it also drops
-/// labels like `__error__` the parent wouldn't keep anyway).
+/// The range aggregations of `expr` in evaluation order, with their effective grouping. That is
+/// their own grouping, else the one a parent `sum` injects (Loki's `canInjectVectorGrouping`).
+/// The injected grouping also drops labels like `__error__` that the parent wouldn't keep.
 pub(super) fn range_aggs(expr: &SampleExpr) -> Vec<(&RangeAgg, Option<Grouping>)> {
     fn walk<'a>(
         expr: &'a SampleExpr,
@@ -279,7 +279,7 @@ pub(super) fn group_labels(labels: &Labels, grouping: &Grouping) -> Labels {
     select_labels(labels, &grouping.labels, !grouping.without)
 }
 
-/// The labels named in `names` (`listed`), or the others.
+/// The labels named in `names` if `listed`, else the others.
 fn select_labels(labels: &Labels, names: &[String], listed: bool) -> Labels {
     labels
         .iter()
@@ -466,7 +466,8 @@ fn exactly_equal(l: f64, r: f64) -> bool {
     l == r
 }
 
-/// One sample's result: comparisons without `bool` filter, keeping `keep` (the vector side).
+/// One sample's result. Comparisons without `bool` filter and return `keep`, the vector side's
+/// value.
 fn merge(b: &BinaryExpr, l: f64, r: f64, keep: f64) -> Option<f64> {
     let comparison = matches!(
         b.op,
@@ -480,7 +481,7 @@ fn merge(b: &BinaryExpr, l: f64, r: f64, keep: f64) -> Option<f64> {
     }
 }
 
-/// `vector op scalar` or `scalar op vector`; `operands` orders `(vector value)` as `(l, r)`.
+/// `vector op scalar` or `scalar op vector`. `operands` turns a vector value into `(l, r)`.
 fn with_scalar(
     b: &BinaryExpr,
     tracks: Vec<Track>,

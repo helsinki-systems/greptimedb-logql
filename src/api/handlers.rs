@@ -121,7 +121,7 @@ pub(super) async fn series(State(engine): State<Engine>, params: Params) -> Resu
 pub(super) async fn index_stats(State(engine): State<Engine>, params: Params) -> Result {
     let selector = params.log_query()?.selector;
     let stats = engine.stats(&selector, params.range(now_ns())?).await?;
-    // There are no chunks; one per stream keeps size estimates sensible.
+    // GreptimeDB has no chunks. Reporting one per stream keeps clients' size estimates sensible.
     Ok(Json(json!({
         "streams": stats.streams,
         "chunks": stats.streams,
@@ -131,7 +131,8 @@ pub(super) async fn index_stats(State(engine): State<Engine>, params: Params) ->
     .into_response())
 }
 
-/// Bytes per combination of the selector's labels over the whole range (like Loki), as a vector at `end`.
+/// Bytes per combination of the selector's labels over the whole range, as a vector at `end`.
+/// Loki computes it the same way.
 pub(super) async fn volume(State(engine): State<Engine>, params: Params) -> Result {
     let selector = params.log_query()?.selector;
     let range = params.range(now_ns())?;
@@ -154,7 +155,7 @@ fn count_f64(n: u64) -> f64 {
     n as f64
 }
 
-/// `query` may be empty: then all streams count.
+/// Without a `query`, all streams count.
 pub(super) async fn detected_labels(State(engine): State<Engine>, params: Params) -> Result {
     let selector = params.selector()?.unwrap_or_default();
     let labels = engine

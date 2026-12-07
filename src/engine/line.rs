@@ -8,7 +8,7 @@ pub struct LogLine {
     /// Unix nanoseconds
     pub ts_ns: i64,
     pub line: String,
-    /// Stream labels (the table's label columns that are set)
+    /// Stream labels, from the table's label columns that are set
     pub stream: Labels,
     /// Loki structured metadata, including the derived `detected_level`
     pub metadata: Labels,

@@ -183,7 +183,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
     }
 }
 
-/// Matches `}}` or ` -}}` at the start of `s`: the rest and whether to trim the following text.
+/// Matches `}}` or ` -}}` at the start of `s`. Returns the rest and whether to trim the
+/// following text.
 fn close_delim(s: &str) -> Option<(&str, bool)> {
     if let Some(rest) = s.strip_prefix("}}") {
         return Some((rest, false));
@@ -297,7 +298,7 @@ struct Parser {
     depth: usize,
 }
 
-/// Parsing, rendering and dropping recurse, so this keeps them from overflowing the stack.
+/// Parsing, rendering and dropping recurse, so this limit keeps them from overflowing the stack.
 const MAX_DEPTH: usize = 64;
 
 impl Parser {
@@ -751,7 +752,7 @@ fn owned<'a>(s: String) -> Value<'a> {
     Value::Str(Cow::Owned(s))
 }
 
-/// sprig's `toInt64`: lenient, 0 when the value doesn't convert.
+/// sprig's `toInt64`, which returns 0 when the value doesn't convert.
 fn to_int(v: &Value<'_>) -> i64 {
     match v {
         Value::Int(i) => *i,
@@ -771,7 +772,7 @@ fn to_int(v: &Value<'_>) -> i64 {
     }
 }
 
-/// sprig's `toFloat64`: lenient, 0 when the value doesn't convert.
+/// sprig's `toFloat64`, which returns 0 when the value doesn't convert.
 fn to_float(v: &Value<'_>) -> f64 {
     match v {
         Value::Int(i) => i64_to_f64(*i),
@@ -782,7 +783,7 @@ fn to_float(v: &Value<'_>) -> f64 {
     }
 }
 
-/// Go's `eq`/`lt` family: same basic kinds only.
+/// Go's `eq`/`lt` family, which only compares values of the same basic kind.
 fn compare(a: &Value<'_>, b: &Value<'_>) -> Result<std::cmp::Ordering, String> {
     let ord = match (a, b) {
         (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
@@ -828,7 +829,7 @@ fn substr(start: i64, end: i64, s: &str) -> String {
     chars[range].iter().collect()
 }
 
-/// Loki's `alignLeft`/`alignRight`: pads or cuts to `count` characters.
+/// Loki's `alignLeft`/`alignRight`, which pad or cut to `count` characters.
 fn align(count: i64, s: &str, left: bool) -> String {
     let chars: Vec<char> = s.chars().collect();
     let Ok(count) = usize::try_from(count) else {
@@ -852,7 +853,7 @@ fn align(count: i64, s: &str, left: bool) -> String {
     }
 }
 
-/// Go's `strings.Title`: upper-cases the first letter of each word.
+/// Go's `strings.Title`, which upper-cases the first letter of each word.
 fn title(s: &str) -> String {
     let is_sep = |c: char| {
         if c.is_ascii() {
@@ -1463,7 +1464,7 @@ mod tests {
             render(r#"{{ Replace .big "x" "yy" 2 | trunc 5 }}"#, labels).as_deref(),
             Ok("yyyyx")
         );
-        // A long line passes through, the budget only bounds growth
+        // A long line passes through, since the budget only bounds growth
         let mut long = line(&[]);
         long.line = "x".repeat(MAX_GROWTH + 10);
         let template = Template::new("{{ __line__ | trunc 3 }}{{ __line__ | lower }}").unwrap();

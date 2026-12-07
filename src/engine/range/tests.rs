@@ -23,7 +23,7 @@ fn bucket_windows_match_raw_windows() {
         .map(|s| s * SEC)
         .collect();
     let cases = [
-        // (range, offset, step), all in seconds; step 0 = instant query at 180s
+        // (range, offset, step), all in seconds. Step 0 is an instant query at 180s.
         (60, 0, 30),
         (30, 0, 60),
         (90, 0, 60),
@@ -93,7 +93,7 @@ fn bucket_widths() {
         buckets(window(60, 10), &steps(60, 1), 1_000_000).unwrap(),
         (60 * SEC, -10 * SEC + 1_000_000, 1)
     );
-    // 61s and 60s only share 1s buckets: a day of them is too many.
+    // 61s and 60s only share 1s buckets, and a day of them is too many.
     assert!(matches!(
         buckets(window(61, 0), &steps(60, 1440), 1),
         Err(QueryError::Limit(_))
@@ -133,7 +133,7 @@ fn range_ops() {
 
 #[test]
 fn rate_counter_extrapolates() {
-    // A counter growing 1/s, sampled every 10s across the whole window: 1/s.
+    // A counter growing 1/s, sampled every 10s across the whole window, has a rate of 1/s.
     let points: Vec<_> = (1..=6)
         .map(|i| (i * 10 * SEC, f64::from(i32::try_from(i * 10).unwrap())))
         .collect();
@@ -178,7 +178,7 @@ fn labels_of_samples() {
         Labels::new()
     );
 
-    // A line's labels: parsed over metadata over stream, empty values dropped.
+    // Parsed labels win over metadata, metadata over stream labels. Empty values are dropped.
     let line = LogLine {
         stream: labels(&[("a", "s"), ("b", "2"), ("empty", "x")]),
         metadata: labels(&[("a", "m")]),

@@ -41,7 +41,8 @@ pub enum MatchOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stage {
-    /// `|= "a" or "b"`: the line passes if any of `values` matches (for `!=`/`!~`: none matches).
+    /// `|= "a" or "b"`: the line passes if any of `values` matches. With `!=` and `!~` it
+    /// passes if none matches.
     LineFilter {
         op: LineFilterOp,
         values: Vec<String>,
@@ -245,7 +246,7 @@ pub struct Grouping {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BinaryExpr {
     pub op: BinaryOp,
-    /// `bool` modifier on comparisons: return 0/1 instead of filtering
+    /// `bool` modifier, so comparisons return 0 or 1 instead of filtering
     pub return_bool: bool,
     pub matching: Option<VectorMatching>,
     pub lhs: SampleExpr,

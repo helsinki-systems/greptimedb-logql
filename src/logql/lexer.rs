@@ -120,7 +120,7 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
     }
 }
 
-/// Unquotes the Go interpreted string literal at the start of `s`: its value and length.
+/// Unquotes the Go interpreted string literal at the start of `s`. Returns its value and length.
 pub(crate) fn go_unquote(s: &str) -> Result<(String, usize), ParseError> {
     let mut lexer = Lexer { src: s, pos: 0 };
     if !lexer.eat('"') {

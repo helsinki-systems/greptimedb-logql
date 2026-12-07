@@ -1,6 +1,7 @@
 //! Builds GreptimeDB SQL from LogQL and decodes the results.
 //!
-//! Builders are pure `(&Schema, …) -> String`; `decode_*` turn the [`Rows`] back into values.
+//! Builders are pure `(&Schema, …) -> String` functions. The `decode_*` functions turn the
+//! [`Rows`] back into values.
 //! `conditions` are SQL boolean expressions from [`pushdown`] or [`matchers`].
 //!
 //! Performance choices:
@@ -10,10 +11,10 @@
 //!   GreptimeDB uses to prune files by time.
 //! - `select_lines` sorts by the raw time index with a `LIMIT`, which GreptimeDB runs as a top-k
 //!   instead of a full sort.
-//! - Empty label values are stored as `''` by the Loki push API; Loki treats them as absent, so
-//!   grouping queries use `NULLIF(col, '')` (in projections only, never in `WHERE`).
-//! - Line filters use `contains()` (no `LIKE` escaping needed) and `~`; regexes containing a
-//!   backslash get a capture group to dodge a `DataFusion` `LIKE` rewrite bug (see `pushdown`).
+//! - The Loki push API stores empty label values as `''`. Loki treats them as absent, so
+//!   grouping queries use `NULLIF(col, '')`, in projections only and never in `WHERE`.
+//! - Line filters use `contains()`, which needs no `LIKE` escaping, and `~`. Regexes containing
+//!   a backslash get a capture group to avoid a `DataFusion` `LIKE` rewrite bug (see `pushdown`).
 
 mod pushdown;
 
@@ -29,14 +30,14 @@ use super::{
 };
 use crate::greptime::{Error, Rows, Schema};
 
-/// Quotes an identifier: `a"b` → `"a""b"`.
+/// Quotes an identifier, so `a"b` becomes `"a""b"`.
 #[must_use]
 pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Quotes a string literal. GreptimeDB takes backslashes literally (no MySQL-style escapes),
-/// so only `'` needs doubling; regexes like `\d` arrive intact.
+/// Quotes a string literal. GreptimeDB takes backslashes literally, without MySQL-style
+/// escapes, so only `'` needs doubling and regexes like `\d` arrive intact.
 #[must_use]
 pub fn quote_str(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -98,7 +99,7 @@ pub enum GroupBy<'a> {
     /// Every label of a line: stream labels, `detected_level` and structured metadata, like the
     /// series of a Loki 3 metric query.
     Series,
-    /// These labels: label columns, `detected_level`, else structured metadata keys.
+    /// The listed labels, read from label columns, `detected_level`, else structured metadata.
     Labels(&'a [String]),
 }
 
@@ -114,7 +115,7 @@ pub struct Stats {
 }
 
 /// SQL for Loki's `detected_level`, mirroring [`level::detect`]. Each step is the `ELSE` of
-/// the one before, so it only runs (regexes included) where those found nothing.
+/// the one before, so a step, regexes included, only runs where the earlier ones found nothing.
 #[must_use]
 pub fn detected_level(schema: &Schema) -> String {
     // `CASE lower(x) WHEN 'trc' THEN 'trace' … ELSE else_ END`
@@ -161,7 +162,7 @@ pub fn select_lines(
     offset: usize,
 ) -> String {
     let ts = quote_ident(&schema.time_column);
-    // Aliased: the sort adds the raw time index to the projection, which would clash.
+    // Aliased because the sort adds the raw time index to the projection, which would clash.
     let mut cols = vec![
         format!("{} AS \"__ts_ns\"", to_ns(schema, &ts)),
         quote_ident(&schema.line_column),
@@ -263,8 +264,8 @@ fn decode_metadata(value: Value) -> Result<Labels, Error> {
         .collect())
 }
 
-/// Time buckets for [`bucket_counts`]: `width` wide, starting at `origin_ns` plus multiples of
-/// `width`.
+/// Time buckets for [`bucket_counts`], `width` wide and starting at `origin_ns` plus multiples
+/// of `width`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Buckets {
     pub width: Duration,
@@ -316,9 +317,9 @@ pub fn decode_buckets(rows: &Rows) -> Result<Vec<(Labels, i64, f64)>, Error> {
         .collect()
 }
 
-/// Non-empty values per label column in range (`distinct`: distinct values, i.e. Drilldown's
-/// `detected_labels` cardinality), as one row `count(…) AS "label", …`. `None`: no label
-/// columns.
+/// Counts non-empty values per label column in range, as one row `count(…) AS "label", …`.
+/// With `distinct` it counts distinct values, which is Drilldown's `detected_labels`
+/// cardinality. `None` if there are no label columns.
 #[must_use]
 pub fn per_label(
     schema: &Schema,
@@ -362,7 +363,7 @@ pub fn decode_per_label(rows: &Rows) -> Result<Vec<(String, u64)>, Error> {
 }
 
 /// Distinct non-empty values of a label column or `detected_level`, sorted.
-/// `None`: the label doesn't exist, so there are no values.
+/// `None` if the label doesn't exist, so there are no values.
 #[must_use]
 pub fn label_values(
     schema: &Schema,
@@ -399,7 +400,7 @@ pub fn decode_label_values(rows: &Rows) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-/// Distinct label sets (streams). `None`: no label columns.
+/// Distinct label sets, one per stream. `None` if there are no label columns.
 #[must_use]
 pub fn series(
     schema: &Schema,
@@ -491,7 +492,8 @@ pub fn decode_volume(rows: &Rows) -> Result<Vec<(Labels, u64)>, Error> {
 fn where_clause(schema: &Schema, conditions: &[String], range: TimeRange) -> String {
     let ts = quote_ident(&schema.time_column);
     let unit = schema.time_unit.nanos();
-    // ts * unit >= start  <=>  ts >= ceil(start / unit); likewise for the exclusive end.
+    // `ts * unit >= start` holds exactly when `ts >= ceil(start / unit)`. Likewise for the
+    // exclusive end.
     let ceil = |ns: i64| ns.div_euclid(unit) + i64::from(ns.rem_euclid(unit) != 0);
     let mut parts = vec![format!(
         "{ts} >= {} AND {ts} < {}",
@@ -517,7 +519,7 @@ fn measure_sql(schema: &Schema, measure: Measure) -> String {
     }
 }
 
-/// `(expr, label name)` for each group label; empty values become NULL (absent).
+/// `(expr, label name)` for each group label. Empty values become NULL, which means absent.
 fn group_exprs(schema: &Schema, group: GroupBy<'_>) -> Vec<(String, String)> {
     let columns = schema.label_columns.iter().map(String::as_str);
     let names: BTreeSet<&str> = match group {
@@ -562,7 +564,8 @@ fn group_by<'a>(exprs: impl Iterator<Item = &'a String>) -> String {
     }
 }
 
-/// A structured metadata value as SQL string, NULL when missing. `None`: no metadata column.
+/// A structured metadata value as SQL string, NULL when missing. `None` if there is no
+/// metadata column.
 fn metadata_value(schema: &Schema, key: &str) -> Option<String> {
     let meta = schema.metadata_column.as_ref()?;
     Some(format!(
@@ -572,8 +575,9 @@ fn metadata_value(schema: &Schema, key: &str) -> Option<String> {
     ))
 }
 
-/// Labels from all but the last `fixed` columns (named after the column, NULL = absent),
-/// and the remaining values. Structured metadata adds its entries but never overrides a label.
+/// Labels from all but the last `fixed` columns, named after the column and absent when NULL
+/// or empty, and the remaining values. Structured metadata adds its entries but never
+/// overrides a label.
 fn split_labels<'a>(
     rows: &Rows,
     row: &'a [Value],

@@ -28,8 +28,9 @@ pub struct Pushdown {
 
 /// Splits `query` into SQL conditions and remaining stages.
 ///
-/// - Stream matchers become conditions; matchers on labels that aren't columns compare
-///   against `""` (Loki: missing label == empty) and fold to TRUE (dropped) or `FALSE`.
+/// - Stream matchers become conditions. Matchers on labels that aren't columns compare
+///   against `""`, since Loki treats a missing label as empty, and fold to `FALSE` or to TRUE,
+///   which is dropped.
 /// - Line filters (`|=`, `!=`, `|~`, `!~`) are pushed unless `line_format`/`decolorize`
 ///   changed the line before them. Pattern filters (`|>`, `!>`) stay.
 /// - Label filters made only of string matchers (with `and`/`or`) are pushed unless an
@@ -39,8 +40,8 @@ pub struct Pushdown {
 ///   nothing, e.g. `drop __error__` before anything could fail.
 ///
 /// Pushed stages change no labels, so only the remaining ones can set a label. Pushing filters
-/// ahead of other stages is safe: filters commute with stages that don't change what they
-/// look at.
+/// ahead of other stages is safe because filters commute with stages that don't change what
+/// they look at.
 #[must_use]
 pub fn pushdown(schema: &Schema, query: &Prepared) -> Pushdown {
     let stages = &query.log.pipeline;
@@ -233,7 +234,7 @@ fn label_filter(
     }
 }
 
-/// A label's value before any stage ran, as SQL, and whether it may be NULL. `None`: no line
+/// A label's value before any stage ran, as SQL, and whether it may be NULL. `None` if no line
 /// has the label. Names starting with `__` belong to the pipeline, like `__error__`.
 fn initial(schema: &Schema, name: &str) -> Option<(String, bool)> {
     if schema.is_label(name) {
@@ -353,7 +354,7 @@ mod tests {
         );
         assert_eq!(conds(&[m("job", MatchOp::Re, ".+")]), [r#""job" <> ''"#]);
         assert_eq!(conds(&[m("job", MatchOp::Re, ".*")]), Vec::<String>::new());
-        // Not a column: compared against "".
+        // `pod` is not a column, so it compares against "".
         assert_eq!(conds(&[m("pod", MatchOp::Eq, "")]), Vec::<String>::new());
         assert_eq!(conds(&[m("pod", MatchOp::Re, ".+")]), ["FALSE"]);
     }
@@ -490,7 +491,7 @@ mod tests {
                 r#"json_get_string("meta", 'trace') = 't1'"#
             ]
         );
-        // Nothing can have failed before the parser: `__error__=""` holds. After it the label
+        // Nothing can have failed before the parser, so `__error__=""` holds. After it the label
         // may come from the line, and the parser may set errors.
         assert_eq!(p.remaining, [4, 5, 6]);
         // Without a metadata column `pod` and `trace` are missing.

@@ -117,7 +117,7 @@ async fn tail() {
         other => panic!("expected a 400, got {other:?}"),
     }
 
-    // Without categorize-labels, structured metadata (incl. `detected_level`) joins the stream.
+    // Without categorize-labels, structured metadata such as `detected_level` joins the stream.
     let labels = json!({"job": "t", "detected_level": "unknown"});
     let mut ws = connect(addr, r#"{job="t"}"#).await.unwrap();
     assert_eq!(
@@ -125,7 +125,7 @@ async fn tail() {
         [(labels.clone(), "old".into())]
     );
 
-    // One tail at a time: a second one is closed with the reason.
+    // Only one tail may run, so a second one is closed with the reason.
     let mut second = connect(addr, r#"{job="t"}"#).await.unwrap();
     match second.next().await {
         Some(Ok(Message::Close(Some(frame)))) => {
@@ -141,7 +141,7 @@ async fn tail() {
     let now = now_ns();
     push(&cfg, &[(t.clone(), now, "a")]).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // Older than `a`, which was sent already: a shipper's late batch.
+    // A shipper's late batch, older than `a`, which was already sent.
     push(
         &cfg,
         &[

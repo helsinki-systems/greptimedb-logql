@@ -71,8 +71,7 @@ pub struct GreptimeConfig {
     pub schema_refresh: Duration,
 }
 
-/// Guards against queries that would pull too much data out of GreptimeDB, and how hard live
-/// tailing polls it.
+/// Caps on how much data a query pulls out of GreptimeDB, and how often live tails poll it.
 #[derive(Debug, Clone, Copy, clap::Args)]
 pub struct Limits {
     /// Most log lines a query returns, whatever `limit` asks for

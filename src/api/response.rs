@@ -25,9 +25,9 @@ pub(crate) fn success<T: Serialize>(data: T) -> Json<Success<T>> {
     })
 }
 
-/// The body of `query` and `query_range`. With `categorize`, entries are 3-tuples carrying
-/// structured metadata and parsed labels apart from the stream labels; without, those labels
-/// are folded into the stream labels like Loki does for clients that don't ask for it.
+/// The body of `query` and `query_range`. With `categorize`, entries are 3-tuples that carry
+/// structured metadata and parsed labels separately from the stream labels. Without it, those
+/// labels are merged into the stream labels, as Loki does for clients that don't ask for them.
 pub(crate) fn query(result: &QueryResult, categorize: bool) -> Json<Success<impl Serialize + '_>> {
     let (result_type, json) = match result {
         QueryResult::Streams(lines) => ("streams", ResultJson::Streams(streams(lines, categorize))),
@@ -115,8 +115,9 @@ struct Categories<'a> {
     parsed: Option<&'a Labels>,
 }
 
-/// `lines` (in query direction) grouped into streams, sorted by labels. Without `categorize`,
-/// lines with different metadata or parsed labels end up in different streams.
+/// `lines` grouped into streams sorted by labels. Each stream keeps the lines' query order.
+/// Without `categorize`, lines with different metadata or parsed labels end up in different
+/// streams.
 fn streams(lines: &[LogLine], categorize: bool) -> Vec<StreamJson<'_>> {
     let mut groups: BTreeMap<Cow<'_, Labels>, Vec<EntryJson<'_>>> = BTreeMap::new();
     for line in lines {
@@ -131,7 +132,7 @@ fn streams(lines: &[LogLine], categorize: bool) -> Vec<StreamJson<'_>> {
         .collect()
 }
 
-/// The stream labels; without `categorize` plus metadata and parsed labels.
+/// The stream labels. Without `categorize`, they include metadata and parsed labels too.
 fn stream(line: &LogLine, categorize: bool) -> Cow<'_, Labels> {
     if categorize || (line.metadata.is_empty() && line.parsed.is_empty()) {
         Cow::Borrowed(&line.stream)

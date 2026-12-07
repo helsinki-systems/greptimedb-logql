@@ -2,15 +2,15 @@
 //!
 //! A window at evaluation time `t` covers `(t - offset - range, t - offset]`, like Loki.
 //!
-//! - Fast path: when SQL evaluates the whole log expression, the op only counts lines or
-//!   bytes and window edges fall on whole units of the time column, GreptimeDB sums them per
-//!   series and bucket (`bucket_counts`); the windows are sums of whole buckets. Buckets are
-//!   `gcd(range, step)` wide and end on window ends, so the windows are exact. The grouping a
-//!   parent `sum by` injects goes into SQL.
-//! - Slow path: everything else fetches the lines and runs the pipeline in Rust.
+//! - Fast path. It applies when SQL evaluates the whole log expression, the op only counts
+//!   lines or bytes, and window edges fall on whole units of the time column. GreptimeDB then
+//!   sums per series and bucket (`bucket_counts`), and each window is a sum of whole buckets.
+//!   Buckets are `gcd(range, step)` wide and end on window ends, so the windows are exact. The
+//!   grouping a parent `sum by` injects goes into SQL.
+//! - Slow path. Everything else fetches the lines and runs the pipeline in Rust.
 //!
 //! Series labels are all labels of a line after the pipeline: stream labels, structured
-//! metadata incl. `detected_level`, and parsed labels (Loki 3). Both paths agree on that.
+//! metadata including `detected_level`, and parsed labels (Loki 3). Both paths agree on that.
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
@@ -95,8 +95,8 @@ pub(super) async fn fetch(
     Ok(absent(r, tracks, steps))
 }
 
-/// `absent_over_time`: 1 at the steps where no series has a value, with the selector's
-/// equality matchers as labels. Other ops pass through.
+/// For `absent_over_time`, one series that is 1 at the steps where no series has a value, with
+/// the selector's equality matchers as labels. Other ops pass through.
 fn absent(r: &RangeAgg, tracks: Vec<Track>, steps: &Steps) -> Vec<Track> {
     if r.op != RangeOp::AbsentOverTime {
         return tracks;
@@ -110,7 +110,7 @@ fn absent(r: &RangeAgg, tracks: Vec<Track>, steps: &Steps) -> Vec<Track> {
     }]
 }
 
-/// Loki's `absentLabels`: `name="value"` matchers, minus names other matchers also use.
+/// The labels of `absent_over_time`'s series, as in Prometheus' `absent`. Takes the `name="value"` matchers, minus names other matchers use.
 fn absent_labels(selector: &[Matcher]) -> Labels {
     let mut labels = Labels::new();
     let mut others = Vec::new();
@@ -133,7 +133,8 @@ struct Window {
 }
 
 impl Window {
-    /// Range plus offset may span [`MAX_TIME_NS`], so with checked times nothing overflows.
+    /// Range plus offset may be at most [`MAX_TIME_NS`], so with checked times nothing
+    /// overflows.
     fn new(r: &RangeAgg) -> Result<Self, QueryError> {
         let nanos = |d: std::time::Duration| i64::try_from(d.as_nanos()).ok();
         let (Some(range), Some(offset)) = (nanos(r.range), nanos(r.offset.unwrap_or_default()))
@@ -149,7 +150,7 @@ impl Window {
         Ok(Self { range, offset })
     }
 
-    /// The window end (inclusive) at step `i`.
+    /// The inclusive window end at step `i`.
     fn end(self, steps: &Steps, i: usize) -> i64 {
         steps.ts(i) - self.offset
     }
@@ -182,8 +183,8 @@ fn too_wide() -> QueryError {
 // ---------------------------------------------------------------------------------------------
 // Fast path
 
-/// Bucket width, the origin that puts bucket edges on window ends, and the bucket count:
-/// buckets start one time unit after a window end, so a bucket covers
+/// Bucket width, the origin that puts bucket edges on window ends, and the bucket count.
+/// Buckets start one time unit after a window end, so a bucket covers
 /// `(start - unit, start + width - unit]` in Loki's left-open terms.
 fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64, i64), QueryError> {
     let width = gcd(window.range, steps.step_ns);
@@ -224,8 +225,8 @@ async fn fast(
         width: std::time::Duration::from_nanos(width.unsigned_abs()),
         origin_ns: origin,
     };
-    // A series has a row per bucket at most (the cover range may touch one more than `count`),
-    // so more rows mean too many series.
+    // A series has at most one row per bucket, and the cover range may touch one bucket more
+    // than `count`. More rows mean too many series.
     let max_series = engine.limits.max_series;
     let max_rows = max_series.saturating_mul(usize::try_from(count + 1).unwrap_or(usize::MAX));
     let sql = sql::bucket_counts(
@@ -286,7 +287,7 @@ fn bucket_windows(
         .collect()
 }
 
-/// Labels of a sample: empty values dropped, reduced by the grouping. The unwrapped label is
+/// Labels of a sample, without empty values and reduced by the grouping. The unwrapped label is
 /// dropped unless `by` keeps it, like Loki.
 fn series_labels(
     mut labels: Labels,
@@ -441,7 +442,7 @@ fn format_labels(labels: &Labels) -> String {
     format!("{{{}}}", pairs.join(", "))
 }
 
-/// The value of a window with `points` (ascending), `None` when empty. `end` is the window end.
+/// The value of a window with ascending `points`, `None` when empty. `end` is the window end.
 fn over_time(op: RangeOp, points: &[(i64, f64)], window: Window, end: i64) -> Option<f64> {
     let (first, last) = (points.first()?, points.last()?);
     let values = || points.iter().map(|p| p.1);
@@ -489,8 +490,8 @@ fn index(rank: f64) -> usize {
     rank as usize
 }
 
-/// `rate_counter`: Prometheus' extrapolated counter rate over the window (Loki's
-/// `extrapolatedRate` with `isCounter` and `isRate`).
+/// `rate_counter`, Prometheus' extrapolated counter rate over the window. Adapted from
+/// Prometheus' `extrapolatedRate` (Apache-2.0).
 fn counter_rate(points: &[(i64, f64)], window: Window, end: i64) -> f64 {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return 0.0;

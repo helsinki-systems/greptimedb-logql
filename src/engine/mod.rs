@@ -1,8 +1,9 @@
 //! Evaluates LogQL queries against GreptimeDB.
 //!
-//! SQL does what it can (`sql::pushdown`), the Rust pipeline the rest. Log queries live in
-//! `logs`, range aggregations in `range`, everything above them in `eval`, metadata endpoints
-//! in `metadata`, log patterns in `patterns`. A missing table (nothing pushed yet) gives empty results, not errors.
+//! SQL evaluates what it can (`sql::pushdown`) and the Rust pipeline runs the rest. Log queries
+//! live in `logs`, range aggregations in `range`, everything above them in `eval`, metadata
+//! endpoints in `metadata` and log patterns in `patterns`. A missing table, which means nothing
+//! was pushed yet, gives empty results instead of errors.
 
 mod eval;
 pub mod level;
@@ -49,8 +50,8 @@ impl Engine {
         })
     }
 
-    /// Checks `range`, then runs `f` on the table's schema; `T::default()` while the table
-    /// doesn't exist.
+    /// Checks `range`, then runs `f` on the table's schema. Returns `T::default()` while the
+    /// table doesn't exist.
     async fn on_table<T: Default>(
         &self,
         range: TimeRange,
@@ -64,8 +65,8 @@ impl Engine {
         }
     }
 
-    /// `query` and `query_range`. Log queries give `Streams`; metric queries give `Matrix`
-    /// (range) or `Vector`/`Scalar` (instant).
+    /// Serves `query` and `query_range`. Log queries return `Streams`. Metric queries return
+    /// `Matrix` for a range and `Vector` or `Scalar` for an instant.
     pub async fn query(
         &self,
         expr: &Expr,
@@ -143,7 +144,7 @@ impl Engine {
         .await
     }
 
-    /// `/labels`: indexed labels with data in range, sorted. `selector` narrows it.
+    /// `/labels` lists the indexed labels with data in range, sorted. `selector` narrows the list.
     pub async fn labels(
         &self,
         selector: Option<&[Matcher]>,
@@ -170,7 +171,7 @@ impl Engine {
         .await
     }
 
-    /// `/series`: distinct label sets matching any of the selectors.
+    /// `/series` lists the distinct label sets matching any of the selectors.
     pub async fn series(
         &self,
         selectors: &[Vec<Matcher>],
@@ -195,8 +196,8 @@ impl Engine {
         .await
     }
 
-    /// `/index/volume`: bytes per combination of the labels named in `selector` (like Loki),
-    /// largest first.
+    /// `/index/volume` sums bytes per combination of the labels named in `selector`, like Loki.
+    /// Largest first.
     pub async fn volume(
         &self,
         selector: &[Matcher],
@@ -210,7 +211,7 @@ impl Engine {
         .await
     }
 
-    /// `/detected_labels`: indexed labels and their cardinality; `selector` may be empty.
+    /// `/detected_labels` lists the indexed labels and their cardinality. `selector` may be empty.
     pub async fn detected_labels(
         &self,
         selector: &[Matcher],
@@ -223,7 +224,7 @@ impl Engine {
         .await
     }
 
-    /// `/detected_fields`: fields found in (a sample of) the lines `log` selects.
+    /// `/detected_fields` lists the fields found in a sample of the lines `log` selects.
     pub async fn detected_fields(
         &self,
         log: &LogExpr,
@@ -237,8 +238,8 @@ impl Engine {
         .await
     }
 
-    /// `/patterns`: Drain clusters of the newest lines `log` selects, per level, with their
-    /// line counts per `step`. Most frequent first.
+    /// `/patterns` clusters the newest lines `log` selects with Drain, per level, and counts
+    /// each cluster's lines per `step`. Most frequent first.
     pub async fn patterns(
         &self,
         log: &LogExpr,

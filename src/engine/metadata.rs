@@ -132,9 +132,9 @@ pub(super) async fn detected_labels(
     fetch(engine, sql, sql::decode_per_label).await
 }
 
-/// Fields of the newest lines `log` selects (after its pipeline), merged by label like
-/// Loki: cardinality counts distinct values, the type is the last one seen. At most
-/// `limit` fields, sorted by label.
+/// Fields of the newest lines `log` selects after its pipeline, merged by label like Loki.
+/// The cardinality counts distinct values and the type is that of the last value seen.
+/// Returns at most `limit` fields, sorted by label.
 pub(super) async fn detected_fields(
     engine: &Engine,
     schema: &Schema,

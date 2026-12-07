@@ -1,8 +1,8 @@
 //! `/loki/api/v1/tail`: live tailing over a websocket, as Grafana's Explore "Live" mode uses it.
 //!
 //! GreptimeDB can't push new rows, so each tail polls it every `--tail-poll-interval`. Shippers
-//! like Promtail send in batches, so lines show up after later ones were already sent: every
-//! poll re-reads the last [`LATE_NS`] and skips the lines it sent before.
+//! like Promtail send in batches, so a line can arrive after newer ones were already sent.
+//! Every poll therefore re-reads the last [`LATE_NS`] and skips the lines it sent before.
 
 use std::{
     collections::HashMap,
@@ -185,8 +185,8 @@ impl Tail<'_> {
                         .map_err(|e| e.to_string())?;
                     let cut = lines.last().filter(|_| lines.len() == max_entries);
                     window.polled(range, cut.map(|l| l.ts_ns));
-                    // An empty poll pings instead, which keeps proxies from timing out the
-                    // connection and notices clients that went away.
+                    // An empty poll sends a ping instead. It stops proxies from closing the idle
+                    // connection, and a failed send means the client went away.
                     let sent = if lines.is_empty() {
                         socket.send(Message::Ping(Bytes::new())).await.is_ok()
                     } else {
@@ -225,8 +225,8 @@ struct Window {
     from_ns: i64,
     /// Where the last poll stopped: its end, or its last line if it hit the limit
     resume_ns: i64,
-    /// Lines sent at or after `from_ns` by (timestamp, hash), and how many of each: identical
-    /// lines are rare but real
+    /// Lines sent at or after `from_ns`, counted per (timestamp, hash). Identical lines are
+    /// rare but do happen.
     sent: HashMap<(i64, u64), u32>,
     /// The same, counted during the current poll
     polled: HashMap<(i64, u64), u32>,
@@ -241,8 +241,8 @@ impl Window {
         }
     }
 
-    /// After the history up to `to_ns`; `cut` is its oldest line if `limit` cut it off, so
-    /// older lines aren't sent later.
+    /// Called once the history up to `to_ns` is read. `cut` is the history's oldest line if
+    /// `limit` cut it off, so that older lines aren't sent later.
     fn sent_history(&mut self, to_ns: i64, cut: Option<i64>) {
         self.resume_ns = to_ns;
         if let Some(ts) = cut {
@@ -266,7 +266,7 @@ impl Window {
         }
     }
 
-    /// After polling `range`; `cut` is the last line if the poll hit its limit.
+    /// Called after polling `range`. `cut` is the last line if the poll hit its limit.
     fn polled(&mut self, range: TimeRange, cut: Option<i64>) {
         self.resume_ns = cut.unwrap_or(range.end_ns);
     }
@@ -301,7 +301,7 @@ mod tests {
         }
     }
 
-    /// Polls `lines` (what the database holds in the range) at `to_s`; returns what's new.
+    /// Polls at `to_s`, with `lines` standing in for the database. Returns the new lines.
     fn poll<'a>(w: &mut Window, to_s: i64, lines: &[&'a LogLine]) -> (TimeRange, Vec<&'a str>) {
         let range = w.range(to_s * NANOS_PER_SEC);
         let new = lines
