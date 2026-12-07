@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::parse::ParseError;
+use crate::units;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Tok {
@@ -217,7 +218,7 @@ impl<'a> Lexer<'a> {
                     return Err(ParseError::new(start, "missing closing ']' in range"));
                 };
                 let text = &self.rest()[..end];
-                let range = parse_prom_duration(text.trim()).ok_or_else(|| {
+                let range = units::prom_duration(text.trim()).ok_or_else(|| {
                     ParseError::new(start, format!("invalid range duration {text:?}"))
                 })?;
                 self.pos += end + 1;
@@ -261,9 +262,9 @@ impl<'a> Lexer<'a> {
         if self.peek().is_some_and(is_unit) {
             self.eat_while(|c| is_unit(c) || c.is_ascii_digit() || c == '.');
             let text = &self.src[start..self.pos];
-            return parse_duration(text)
+            return units::duration(text)
                 .map(Tok::Dur)
-                .or_else(|| parse_bytes(text).map(Tok::Bytes))
+                .or_else(|| units::parse_bytes(text).ok().map(Tok::Bytes))
                 .ok_or_else(|| {
                     ParseError::new(
                         start,
@@ -341,124 +342,4 @@ impl<'a> Lexer<'a> {
         self.pos += n;
         u32::from_str_radix(s, radix).ok()
     }
-}
-
-/// A duration in Prometheus or Go syntax, like Loki's label filters and `offset`.
-fn parse_duration(s: &str) -> Option<Duration> {
-    parse_prom_duration(s).or_else(|| parse_go_duration(s))
-}
-
-/// Prometheus' `model.ParseDuration`: `1y2w3d4h5m6s7ms`, units in this order, each at most once.
-fn parse_prom_duration(s: &str) -> Option<Duration> {
-    const DAY: u64 = 86_400_000;
-    const UNITS: [(&str, u64); 7] = [
-        ("y", 365 * DAY),
-        ("w", 7 * DAY),
-        ("d", DAY),
-        ("h", 3_600_000),
-        ("m", 60_000),
-        ("s", 1000),
-        ("ms", 1),
-    ];
-    if s == "0" {
-        return Some(Duration::ZERO);
-    }
-    if s.is_empty() {
-        return None;
-    }
-    let (mut rest, mut next, mut millis) = (s, 0, 0_u64);
-    while !rest.is_empty() {
-        let num_len = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let (num, tail) = rest.split_at(num_len);
-        let unit_len = tail
-            .find(|c: char| c.is_ascii_digit())
-            .unwrap_or(tail.len());
-        let (unit, tail) = tail.split_at(unit_len);
-        let i = next + UNITS[next..].iter().position(|(u, _)| *u == unit)?;
-        next = i + 1;
-        millis = millis.checked_add(num.parse::<u64>().ok()?.checked_mul(UNITS[i].1)?)?;
-        rest = tail;
-    }
-    Some(Duration::from_millis(millis))
-}
-
-/// Go's `time.ParseDuration`, without a sign: `1h2m`, `1.5s`, `10µs`.
-fn parse_go_duration(s: &str) -> Option<Duration> {
-    if s == "0" {
-        return Some(Duration::ZERO);
-    }
-    if s.is_empty() {
-        return None;
-    }
-    let (mut rest, mut nanos) = (s, 0_u128);
-    while !rest.is_empty() {
-        let num_len = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(rest.len());
-        let (num, tail) = rest.split_at(num_len);
-        let unit_len = tail
-            .find(|c: char| c.is_ascii_digit() || c == '.')
-            .unwrap_or(tail.len());
-        let (unit, tail) = tail.split_at(unit_len);
-        let unit = match unit {
-            "ns" => 1,
-            "us" | "µs" | "μs" => 1_000,
-            "ms" => 1_000_000,
-            "s" => 1_000_000_000,
-            "m" => 60_000_000_000,
-            "h" => 3_600_000_000_000,
-            _ => return None,
-        };
-        nanos = nanos.checked_add(scaled(num, unit)?)?;
-        rest = tail;
-    }
-    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
-}
-
-/// A byte size like go-humanize's `ParseBytes`: `10KB`, `1.5MiB`, case-insensitive.
-fn parse_bytes(s: &str) -> Option<u64> {
-    let num_len = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(s.len());
-    let (num, unit) = s.split_at(num_len);
-    let unit: u128 = match unit.to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "k" | "kb" => 1000,
-        "ki" | "kib" => 1 << 10,
-        "m" | "mb" => 1000_u128.pow(2),
-        "mi" | "mib" => 1 << 20,
-        "g" | "gb" => 1000_u128.pow(3),
-        "gi" | "gib" => 1 << 30,
-        "t" | "tb" => 1000_u128.pow(4),
-        "ti" | "tib" => 1 << 40,
-        "p" | "pb" => 1000_u128.pow(5),
-        "pi" | "pib" => 1 << 50,
-        "e" | "eb" => 1000_u128.pow(6),
-        "ei" | "eib" => 1 << 60,
-        _ => return None,
-    };
-    u64::try_from(scaled(num, unit)?).ok()
-}
-
-/// `num * unit` for a decimal `num` like `1.5`, truncated; integer math to stay exact.
-fn scaled(num: &str, unit: u128) -> Option<u128> {
-    let (int, frac) = num.split_once('.').unwrap_or((num, ""));
-    if int.is_empty() && frac.is_empty() {
-        return None;
-    }
-    let int = if int.is_empty() {
-        0
-    } else {
-        int.parse::<u128>().ok()?
-    };
-    // More digits can't matter: units are below 10^19
-    let frac = frac.get(..frac.len().min(19))?;
-    let frac_part = if frac.is_empty() {
-        0
-    } else {
-        frac.parse::<u128>().ok()? * unit / 10_u128.pow(u32::try_from(frac.len()).ok()?)
-    };
-    int.checked_mul(unit)?.checked_add(frac_part)
 }

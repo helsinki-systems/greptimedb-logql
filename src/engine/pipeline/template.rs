@@ -9,8 +9,10 @@ use std::{borrow::Cow, fmt::Write as _};
 
 use regex::Regex;
 
-use super::convert::{f64_to_i64, i64_to_f64, parse_float};
-use crate::engine::line::LogLine;
+use crate::{
+    engine::line::LogLine,
+    units::{NANOS_PER_SEC, civil_from_days, days_from_civil, f64_to_i64, i64_to_f64, parse_float},
+};
 
 #[derive(Debug)]
 pub(super) struct Template {
@@ -1049,7 +1051,7 @@ impl Func {
                 let ns = a.time(0)?;
                 owned(
                     match self {
-                        Func::UnixEpoch => ns.div_euclid(1_000_000_000),
+                        Func::UnixEpoch => ns.div_euclid(NANOS_PER_SEC),
                         Func::UnixEpochMillis => ns.div_euclid(1_000_000),
                         _ => ns,
                     }
@@ -1060,7 +1062,7 @@ impl Func {
                 a.arity(2)?;
                 let ns = match a.vals.get(1) {
                     Some(Value::Time(ns)) => *ns,
-                    Some(Value::Int(secs)) => secs.saturating_mul(1_000_000_000),
+                    Some(Value::Int(secs)) => secs.saturating_mul(NANOS_PER_SEC),
                     _ => return Err(a.wrong_type(1, "time.Time")),
                 };
                 owned(format_time(a.str(0)?, ns))
@@ -1150,20 +1152,6 @@ impl Func {
 // ---------------------------------------------------------------------------------------------
 // Go time formatting (UTC)
 
-/// Civil date of a day count since 1970-01-01 (Howard Hinnant's algorithm).
-fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -1202,13 +1190,13 @@ fn short(name: &str) -> String {
 
 /// Formats Unix nanoseconds in UTC with a Go reference layout such as `2006-01-02T15:04:05Z07:00`.
 pub(super) fn format_time(layout: &str, ns: i64) -> String {
-    let secs = ns.div_euclid(1_000_000_000);
-    let nanos = ns.rem_euclid(1_000_000_000);
+    let secs = ns.div_euclid(NANOS_PER_SEC);
+    let nanos = ns.rem_euclid(NANOS_PER_SEC);
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
-    let (year, month, day) = civil(days);
+    let (year, month, day) = civil_from_days(days);
     let (hour, minute, second) = (sod / 3600, sod % 3600 / 60, sod % 60);
-    let yday = days - days_before_year(year) + 1;
+    let yday = days - days_from_civil(year, 1, 1) + 1;
     let weekday = (days + 4).rem_euclid(7);
     let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
 
@@ -1293,12 +1281,6 @@ pub(super) fn format_time(layout: &str, ns: i64) -> String {
         rest = &rest[consumed..];
     }
     out
-}
-
-fn days_before_year(year: i64) -> i64 {
-    let y = year - 1;
-    365 * (year - 1970) + (y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400))
-        - (1969 / 4 - 1969 / 100 + 1969 / 400)
 }
 
 #[cfg(test)]

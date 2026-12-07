@@ -4,7 +4,6 @@
 //! `label_format` and errors write `parsed`; `drop`/`keep` remove from all three. Errors are the
 //! parsed labels `__error__` and `__error_details__`, and like in Loki they don't drop the line.
 
-mod convert;
 mod detect;
 mod json;
 mod logfmt;
@@ -15,13 +14,15 @@ use std::{borrow::Cow, collections::btree_map::Entry, sync::LazyLock};
 
 use regex::Regex;
 
-pub(crate) use self::convert::{duration_seconds, parse_bytes, parse_duration};
 pub use self::detect::{DetectedField, FieldParser, FieldType, detect_fields};
 use self::{json::JsonParser, logfmt::LogfmtParser, pattern::Pattern, template::Template};
 use super::line::LogLine;
-use crate::logql::ast::{
-    CmpOp, LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Matcher, Parser,
-    Stage, Unwrap, UnwrapConversion,
+use crate::{
+    logql::ast::{
+        CmpOp, LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Matcher, Parser,
+        Stage, Unwrap, UnwrapConversion,
+    },
+    units::{duration_seconds, go_duration, parse_bytes, parse_float, u64_to_f64},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -430,11 +431,11 @@ impl Filter {
             Self::Or(a, b) => a.process(line) || b.process(line),
             Self::Str { name, m } => m.matches(line.get(name).unwrap_or_default()),
             Self::Number { name, op, value } => {
-                compare_label(line, name, convert::parse_float, |v| cmp(*op, &v, value))
+                compare_label(line, name, parse_float, |v| cmp(*op, &v, value))
             }
-            Self::Duration { name, op, nanos } => compare_label(line, name, parse_duration, |v| {
-                cmp(*op, &i128::from(v), nanos)
-            }),
+            Self::Duration { name, op, nanos } => {
+                compare_label(line, name, go_duration, |v| cmp(*op, &i128::from(v), nanos))
+            }
             Self::Bytes { name, op, value } => {
                 compare_label(line, name, parse_bytes, |v| cmp(*op, &v, value))
             }
@@ -623,9 +624,9 @@ fn keep_labels(sels: &[Selector], line: &mut LogLine) {
 pub fn unwrap_value(line: &LogLine, unwrap: &Unwrap) -> Option<Result<f64, String>> {
     let raw = line.get(&unwrap.label).filter(|v| !v.is_empty())?;
     Some(match unwrap.conversion {
-        UnwrapConversion::None => convert::parse_float(raw),
-        UnwrapConversion::Duration => parse_duration(raw).map(duration_seconds),
-        UnwrapConversion::Bytes => parse_bytes(raw).map(convert::u64_to_f64),
+        UnwrapConversion::None => parse_float(raw),
+        UnwrapConversion::Duration => go_duration(raw).map(duration_seconds),
+        UnwrapConversion::Bytes => parse_bytes(raw).map(u64_to_f64),
     })
 }
 

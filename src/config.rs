@@ -113,33 +113,7 @@ impl Default for Limits {
     }
 }
 
-/// `60s`, `5m`, `1h`, `500ms`, or plain seconds.
-pub fn parse_duration(s: &str) -> Result<Duration, String> {
-    let s = s.trim();
-    let (num, unit) = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .map_or((s, "s"), |i| s.split_at(i));
-    let n: f64 = num.parse().map_err(|_| format!("invalid duration: {s}"))?;
-    let secs = match unit {
-        "ms" => n / 1000.0,
-        "s" => n,
-        "m" => n * 60.0,
-        "h" => n * 3600.0,
-        _ => return Err(format!("invalid duration unit in {s}")),
-    };
-    Duration::try_from_secs_f64(secs).map_err(|e| format!("invalid duration {s}: {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn durations() {
-        assert_eq!(parse_duration("60s"), Ok(Duration::from_secs(60)));
-        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
-        assert_eq!(parse_duration("250ms"), Ok(Duration::from_millis(250)));
-        assert_eq!(parse_duration("2"), Ok(Duration::from_secs(2)));
-        assert!(parse_duration("1d").is_err());
-    }
+/// A Prometheus or Go duration: `60s`, `5m`, `1h30m`, `500ms`.
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    crate::units::duration(s).ok_or_else(|| format!("invalid duration {s:?}"))
 }

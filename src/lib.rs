@@ -6,3 +6,4 @@ pub mod engine;
 pub mod greptime;
 pub mod logql;
 pub mod telemetry;
+pub mod units;

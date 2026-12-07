@@ -2,11 +2,10 @@
 //! (`pkg/querier/queryrange/detected_fields.go`).
 
 use super::{
-    DUPLICATE_SUFFIX, ERROR, ERROR_DETAILS, LogLine,
-    convert::{parse_bool, parse_bytes, parse_duration, parse_float},
-    flatten_name, json,
+    DUPLICATE_SUFFIX, ERROR, ERROR_DETAILS, LogLine, flatten_name, json,
     logfmt::{Decoder, Pair},
 };
+use crate::units::{go_duration, parse_bool, parse_bytes, parse_float};
 
 /// Loki's `DetectedFieldType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,7 +28,7 @@ impl FieldType {
             Self::Float
         } else if parse_bool(value).is_some() {
             Self::Boolean
-        } else if parse_duration(value).is_ok() {
+        } else if go_duration(value).is_ok() {
             Self::Duration
         } else if parse_bytes(value).is_ok() {
             Self::Bytes
