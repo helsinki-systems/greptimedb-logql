@@ -112,13 +112,7 @@ pub fn detect<'a>(stream: &'a Labels, metadata: &'a Labels, line: &str) -> &'a s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
+    use crate::engine::line::labels;
 
     fn line(l: &str) -> String {
         detect(&Labels::new(), &Labels::new(), l).to_owned()

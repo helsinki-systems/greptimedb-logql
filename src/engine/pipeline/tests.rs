@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    engine::line::Labels,
+    engine::line::{Labels, labels},
     logql::{
         ast::{Expr, SampleExpr},
         parse, parse_log_expr,

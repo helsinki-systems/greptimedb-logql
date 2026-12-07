@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::line::labels;
 
 const SEC: i64 = 1_000_000_000;
 
@@ -151,12 +152,6 @@ fn rate_counter_extrapolates() {
 
 #[test]
 fn labels_of_samples() {
-    let labels = |pairs: &[(&str, &str)]| -> Labels {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    };
     let all = || labels(&[("a", "1"), ("b", "2"), ("latency", "5"), ("empty", "")]);
     let by = |names: &[&str], without| Grouping {
         without,

@@ -631,14 +631,5 @@ impl Unwrapper {
     }
 }
 
-/// Owned label pairs, as `Labels` or a `Vec`.
-#[cfg(test)]
-fn labels<T: FromIterator<(String, String)>>(pairs: &[(&str, &str)]) -> T {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests;

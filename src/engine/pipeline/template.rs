@@ -1264,7 +1264,7 @@ pub(super) fn format_time(layout: &str, ns: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::pipeline::labels;
+    use crate::engine::line::labels;
 
     fn line(pairs: &[(&str, &str)]) -> LogLine {
         LogLine {

@@ -234,16 +234,9 @@ pub(crate) fn detected_fields(fields: &[FieldSummary], limit: usize) -> Json<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Sample, Series};
+    use crate::engine::{Sample, Series, line::labels};
 
     const SEC: i64 = 1_000_000_000;
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
 
     fn line(
         ts_ns: i64,

@@ -36,3 +36,12 @@ impl LogLine {
         all
     }
 }
+
+/// Owned label pairs.
+#[cfg(test)]
+pub(crate) fn labels(pairs: &[(&str, &str)]) -> Labels {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}

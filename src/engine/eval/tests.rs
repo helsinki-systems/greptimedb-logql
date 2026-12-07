@@ -2,17 +2,13 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    engine::Direction,
+    engine::{Direction, line},
     logql::{ast::Expr, parse},
 };
 
 fn track(labels: &[(&str, &str)], values: &[Option<f64>]) -> Track {
-    let labels = labels
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
     Track {
-        labels,
+        labels: line::labels(labels),
         values: values.to_vec(),
     }
 }
