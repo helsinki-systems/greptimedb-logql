@@ -46,7 +46,7 @@ fn bucket_windows_match_raw_windows() {
         };
         let window = window(range_s, offset_s);
         for unit in [1, 1_000_000] {
-            let (width, origin) = buckets(window, &steps, unit).unwrap();
+            let (width, origin, _) = buckets(window, &steps, unit).unwrap();
             let mut sums = BTreeMap::new();
             for ts in &lines {
                 *sums.entry(bin(*ts, width, origin)).or_insert(0.0) += 1.0;
@@ -86,11 +86,11 @@ fn bucket_widths() {
     );
     assert_eq!(
         buckets(window(3600, 0), &steps(0, 1), 1).unwrap(),
-        (3600 * SEC, 1)
+        (3600 * SEC, 1, 1)
     );
     assert_eq!(
         buckets(window(60, 10), &steps(60, 1), 1_000_000).unwrap(),
-        (60 * SEC, -10 * SEC + 1_000_000)
+        (60 * SEC, -10 * SEC + 1_000_000, 1)
     );
     // 61s and 60s only share 1s buckets: a day of them is too many.
     assert!(matches!(

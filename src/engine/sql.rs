@@ -238,22 +238,31 @@ fn decode_metadata(value: &Value) -> Result<Labels, Error> {
         .collect())
 }
 
-/// Counts or bytes per group and `bucket`, as `labels…, bucket_start_ns, value`. Buckets start
-/// at `origin_ns` plus multiples of `bucket`.
+/// Time buckets for [`bucket_counts`]: `width` wide, starting at `origin_ns` plus multiples of
+/// `width`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Buckets {
+    pub width: Duration,
+    pub origin_ns: i64,
+}
+
+/// Counts or bytes per group and bucket, as `labels…, bucket_start_ns, value`, at most `limit`
+/// rows.
 #[must_use]
 pub fn bucket_counts(
     schema: &Schema,
     conditions: &[String],
     range: TimeRange,
-    bucket: Duration,
-    origin_ns: i64,
+    buckets: Buckets,
     group: GroupBy<'_>,
     measure: Measure,
+    limit: usize,
 ) -> String {
     let bin = format!(
-        "date_bin(INTERVAL '{} nanoseconds', {}, to_timestamp_nanos({origin_ns}))",
-        bucket.as_nanos().max(1),
-        quote_ident(&schema.time_column)
+        "date_bin(INTERVAL '{} nanoseconds', {}, to_timestamp_nanos({}))",
+        buckets.width.as_nanos().max(1),
+        quote_ident(&schema.time_column),
+        buckets.origin_ns
     );
     let groups = group_exprs(schema, group);
     let mut cols: Vec<_> = groups
@@ -265,7 +274,7 @@ pub fn bucket_counts(
     let mut by: Vec<_> = groups.into_iter().map(|(expr, _)| expr).collect();
     by.push(bin);
     format!(
-        "SELECT {} FROM {} WHERE {} GROUP BY {}",
+        "SELECT {} FROM {} WHERE {} GROUP BY {} LIMIT {limit}",
         cols.join(", "),
         quote_ident(&schema.table),
         where_clause(schema, conditions, range),

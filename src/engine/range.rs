@@ -137,10 +137,10 @@ impl Window {
 // ---------------------------------------------------------------------------------------------
 // Fast path
 
-/// Bucket width and the origin that puts bucket edges on window ends: buckets start one time
-/// unit after a window end, so a bucket covers `(start - unit, start + width - unit]` in
-/// Loki's left-open terms.
-fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64), QueryError> {
+/// Bucket width, the origin that puts bucket edges on window ends, and the bucket count:
+/// buckets start one time unit after a window end, so a bucket covers
+/// `(start - unit, start + width - unit]` in Loki's left-open terms.
+fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64, i64), QueryError> {
     let width = gcd(window.range, steps.step_ns);
     let count = (steps.last() - steps.start_ns + window.range) / width;
     if count > MAX_BUCKETS {
@@ -149,7 +149,7 @@ fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64), Qu
             width / 1_000_000
         )));
     }
-    Ok((width, window.end(steps, 0) + unit_ns))
+    Ok((width, window.end(steps, 0) + unit_ns, count))
 }
 
 fn gcd(a: i64, b: i64) -> i64 {
@@ -166,7 +166,7 @@ async fn fast(
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
     let unit = schema.time_unit.nanos();
-    let (width, origin) = buckets(*window, steps, unit)?;
+    let (width, origin, count) = buckets(*window, steps, unit)?;
     let group = match grouping {
         _ if r.op == RangeOp::AbsentOverTime => GroupBy::Labels(&[]),
         Some(g) if !g.without => GroupBy::Labels(&g.labels),
@@ -176,17 +176,27 @@ async fn fast(
         RangeOp::BytesOverTime | RangeOp::BytesRate => Measure::Bytes,
         _ => Measure::Count,
     };
-    let bucket = std::time::Duration::from_nanos(width.unsigned_abs());
+    let bucket = sql::Buckets {
+        width: std::time::Duration::from_nanos(width.unsigned_abs()),
+        origin_ns: origin,
+    };
+    // A series has a row per bucket at most (the cover range may touch one more than `count`),
+    // so more rows mean too many series.
+    let max_series = engine.limits.max_series;
+    let max_rows = max_series.saturating_mul(usize::try_from(count + 1).unwrap_or(usize::MAX));
     let sql = sql::bucket_counts(
         schema,
         conditions,
         window.cover(steps),
         bucket,
-        origin,
         group,
         measure,
+        max_rows.saturating_add(1),
     );
     let rows = engine.client.query(&sql).await?;
+    if rows.rows.len() > max_rows {
+        check_series(max_series.saturating_add(1), max_series)?;
+    }
     tracing::debug!(
         path = "fast",
         bucket_ns = width,

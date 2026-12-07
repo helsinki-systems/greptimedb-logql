@@ -67,6 +67,13 @@ fn labels(pairs: &[(&str, &str)]) -> Labels {
         .collect()
 }
 
+fn bucket_secs(secs: u64) -> sql::Buckets {
+    sql::Buckets {
+        width: Duration::from_secs(secs),
+        origin_ns: 0,
+    }
+}
+
 fn m(name: &str, op: MatchOp, value: &str) -> Matcher {
     Matcher {
         name: name.into(),
@@ -395,10 +402,10 @@ async fn aggregations() {
         &schema,
         &nginx,
         ALL,
-        Duration::from_secs(60),
-        0,
+        bucket_secs(60),
         GroupBy::Streams,
         Measure::Count,
+        100,
     );
     let mut buckets = sql::decode_buckets(&query(sql).await).unwrap();
     buckets.sort_by_key(|b| (b.1, b.0.clone()));
@@ -431,10 +438,10 @@ async fn aggregations() {
         &schema,
         &[],
         ALL,
-        Duration::from_secs(3600),
-        0,
+        bucket_secs(3600),
         GroupBy::Labels(&by),
         Measure::Bytes,
+        100,
     );
     let buckets: BTreeMap<Labels, f64> = sql::decode_buckets(&query(sql).await)
         .unwrap()
@@ -542,6 +549,29 @@ async fn aggregations() {
             ("unit".to_owned(), 2)
         ]
     );
+}
+
+#[tokio::test]
+async fn response_limits() {
+    let Some((client, schema)) = logs_table("limits").await else {
+        return;
+    };
+    let sql = sql::bucket_counts(
+        &schema,
+        &[],
+        ALL,
+        bucket_secs(1),
+        GroupBy::Series,
+        Measure::Count,
+        2,
+    );
+    assert_eq!(client.query(&sql).await.unwrap().rows.len(), 2);
+    let err = client
+        .with_max_body(1000)
+        .query("SELECT repeat('x', 2000)")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::TooLarge(1000)), "{err}");
 }
 
 #[tokio::test]
@@ -666,10 +696,10 @@ async fn millisecond_time_index() {
         &schema,
         &[],
         all,
-        Duration::from_secs(1),
-        0,
+        bucket_secs(1),
         GroupBy::Streams,
         Measure::Count,
+        100,
     );
     let mut buckets = sql::decode_buckets(&client.query(&sql).await.unwrap()).unwrap();
     buckets.sort_by_key(|b| b.1);

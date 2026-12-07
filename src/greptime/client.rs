@@ -17,6 +17,8 @@ pub enum Error {
     Decode(String),
     #[error("invalid greptime config: {0}")]
     Config(String),
+    #[error("greptime response is larger than {0} bytes; narrow the query")]
+    TooLarge(usize),
     /// The log table doesn't exist (yet), e.g. nothing was pushed.
     #[error("table {database}.{table} not found")]
     NoTable { database: String, table: String },
@@ -29,12 +31,16 @@ pub struct Rows {
     pub rows: Vec<Vec<serde_json::Value>>,
 }
 
+/// Default for [`Client::with_max_body`].
+const MAX_BODY: usize = 256 << 20;
+
 /// Runs SQL through GreptimeDB's HTTP API (`POST /v1/sql?db=…`).
 #[derive(Debug, Clone)]
 pub struct Client {
     http: reqwest::Client,
     url: url::Url,
     auth: Option<(String, SecretString)>,
+    max_body: usize,
 }
 
 impl Client {
@@ -60,7 +66,21 @@ impl Client {
             .map(|user| (user, SecretString::from(password)));
 
         let http = reqwest::Client::builder().timeout(cfg.timeout).build()?;
-        Ok(Self { http, url, auth })
+        Ok(Self {
+            http,
+            url,
+            auth,
+            max_body: MAX_BODY,
+        })
+    }
+
+    /// Fails responses larger than `bytes` with [`Error::TooLarge`] instead of buffering them.
+    #[must_use]
+    pub fn with_max_body(self, bytes: usize) -> Self {
+        Self {
+            max_body: bytes,
+            ..self
+        }
     }
 
     /// Runs one statement; for several, only the first result is returned.
@@ -86,14 +106,18 @@ impl Client {
         if let Some((user, password)) = &self.auth {
             req = req.basic_auth(user, Some(password.expose_secret()));
         }
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
         let status = resp.status();
-        let body = resp.text().await?;
-        let parsed: Response = serde_json::from_str(&body).map_err(|e| {
-            Error::Decode(format!(
-                "HTTP {status}: {e}: {}",
-                body.chars().take(200).collect::<String>()
-            ))
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if body.len() + chunk.len() > self.max_body {
+                return Err(Error::TooLarge(self.max_body));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let parsed: Response = serde_json::from_slice(&body).map_err(|e| {
+            let start = String::from_utf8_lossy(&body[..body.len().min(200)]);
+            Error::Decode(format!("HTTP {status}: {e}: {start}"))
         })?;
         if let Some(msg) = parsed.error {
             return Err(Error::Greptime {
