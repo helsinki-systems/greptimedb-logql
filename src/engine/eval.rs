@@ -268,11 +268,25 @@ pub(super) fn check_series(n: usize, max_series: usize) -> Result<(), QueryError
 
 /// `by` keeps the listed labels, `without` drops them.
 pub(super) fn group_labels(labels: &Labels, grouping: &Grouping) -> Labels {
+    select_labels(labels, &grouping.labels, !grouping.without)
+}
+
+/// The labels named in `names` (`listed`), or the others.
+fn select_labels(labels: &Labels, names: &[String], listed: bool) -> Labels {
     labels
         .iter()
-        .filter(|(name, _)| grouping.labels.contains(name) != grouping.without)
+        .filter(|(name, _)| names.contains(name) == listed)
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+/// Track indices by group key, in key order.
+fn groups(tracks: &[Track], key: impl Fn(&Labels) -> Labels) -> BTreeMap<Labels, Vec<usize>> {
+    let mut groups: BTreeMap<Labels, Vec<usize>> = BTreeMap::new();
+    for (i, t) in tracks.iter().enumerate() {
+        groups.entry(key(&t.labels)).or_default().push(i);
+    }
+    groups
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -296,11 +310,7 @@ fn aggregate(
         }
         _ => {}
     }
-    let mut groups: BTreeMap<Labels, Vec<usize>> = BTreeMap::new();
-    for (i, t) in tracks.iter().enumerate() {
-        groups.entry(key(&t.labels)).or_default().push(i);
-    }
-    groups
+    groups(&tracks, key)
         .into_iter()
         .map(|(labels, members)| {
             let values = (0..len)
@@ -320,27 +330,33 @@ fn aggregate(
 /// `sum avg min max count stddev stdvar` of non-empty `values`.
 fn reduce(op: VectorOp, values: &[f64]) -> f64 {
     let n = count_f64(values.len());
-    let mean = || values.iter().sum::<f64>() / n;
-    let variance = || {
-        let m = mean();
-        values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n
-    };
+    let all = || values.iter().copied();
     match op {
-        VectorOp::Avg => mean(),
-        // NaN only wins when it's all there is, like Loki.
-        VectorOp::Min => values
-            .iter()
-            .copied()
-            .fold(f64::NAN, |a, v| if a.is_nan() || v < a { v } else { a }),
-        VectorOp::Max => values
-            .iter()
-            .copied()
-            .fold(f64::NAN, |a, v| if a.is_nan() || v > a { v } else { a }),
+        VectorOp::Avg => all().sum::<f64>() / n,
+        VectorOp::Min => min(all()),
+        VectorOp::Max => max(all()),
         VectorOp::Count => n,
-        VectorOp::Stdvar => variance(),
-        VectorOp::Stddev => variance().sqrt(),
-        _ => values.iter().sum(),
+        VectorOp::Stdvar => variance(all()),
+        VectorOp::Stddev => variance(all()).sqrt(),
+        _ => all().sum(),
     }
+}
+
+/// The smallest value; NaN only wins when it's all there is, like Loki.
+pub(super) fn min(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(f64::NAN, |a, v| if a.is_nan() || v < a { v } else { a })
+}
+
+/// The largest value; NaN only wins when it's all there is, like Loki.
+pub(super) fn max(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(f64::NAN, |a, v| if a.is_nan() || v > a { v } else { a })
+}
+
+/// Population variance of non-empty `values`.
+pub(super) fn variance(values: impl Iterator<Item = f64> + Clone) -> f64 {
+    let n = count_f64(values.clone().count());
+    let mean = values.clone().sum::<f64>() / n;
+    values.map(|v| (v - mean).powi(2)).sum::<f64>() / n
 }
 
 #[expect(clippy::cast_precision_loss, reason = "counts stay far below 2^52")]
@@ -373,10 +389,7 @@ fn top_k(
     key: &dyn Fn(&Labels) -> Labels,
     len: usize,
 ) -> Vec<Track> {
-    let mut groups: BTreeMap<Labels, Vec<usize>> = BTreeMap::new();
-    for (i, t) in tracks.iter().enumerate() {
-        groups.entry(key(&t.labels)).or_default().push(i);
-    }
+    let groups = groups(&tracks, key);
     let mut tracks = tracks;
     for members in groups.values() {
         for s in 0..len {
@@ -487,11 +500,7 @@ fn with_scalar(
 fn signature(labels: &Labels, matching: Option<&VectorMatching>) -> Labels {
     match matching {
         None => labels.clone(),
-        Some(m) => labels
-            .iter()
-            .filter(|(k, _)| m.labels.contains(k) == m.on)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        Some(m) => select_labels(labels, &m.labels, m.on),
     }
 }
 

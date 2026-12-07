@@ -281,7 +281,6 @@ mod tests {
 
     fn schema() -> Schema {
         Schema {
-            database: "public".into(),
             table: "logs".into(),
             time_column: "ts".into(),
             time_unit: TimeUnit::Nanosecond,

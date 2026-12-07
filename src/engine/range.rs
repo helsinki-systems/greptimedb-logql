@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{
     Engine, QueryError,
-    eval::{Steps, Track, check_series, count_f64, group_labels},
+    eval::{self, Steps, Track, check_series, count_f64, group_labels},
     line::{Labels, LogLine},
     logs::{Prepared, Scan},
     pipeline::{ERROR, Unwrapper},
@@ -56,19 +56,21 @@ impl<'a> RangeQuery<'a> {
             window: Window::new(r)?,
         })
     }
+
+    /// The tracks while there is no table, so no data.
+    pub(super) fn no_table(&self, steps: &Steps) -> Vec<Track> {
+        absent(self.r, Vec::new(), steps)
+    }
 }
 
-/// The tracks of `q` at every step. `schema: None` means there is no table yet, so no data.
+/// The tracks of `q` at every step.
 pub(super) async fn fetch(
     engine: &Engine,
-    schema: Option<&Schema>,
+    schema: &Schema,
     q: &RangeQuery<'_>,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
     let r = q.r;
-    let Some(schema) = schema else {
-        return Ok(absent(r, Vec::new(), steps));
-    };
     let pushed = sql::pushdown(schema, &q.log);
     let countable = matches!(
         r.op,
@@ -415,25 +417,17 @@ fn over_time(op: RangeOp, points: &[(i64, f64)], window: Window, end: i64) -> Op
     let values = || points.iter().map(|p| p.1);
     let n = count_f64(points.len());
     let sum = || values().sum::<f64>();
-    let variance = || {
-        let mean = sum() / n;
-        values().map(|v| (v - mean).powi(2)).sum::<f64>() / n
-    };
     Some(match op {
         RangeOp::CountOverTime | RangeOp::AbsentOverTime => n,
         RangeOp::Rate | RangeOp::BytesRate => sum() / window.seconds(),
         RangeOp::BytesOverTime | RangeOp::SumOverTime => sum(),
         RangeOp::AvgOverTime => sum() / n,
-        RangeOp::MaxOverTime => {
-            values().fold(f64::NAN, |a, v| if a.is_nan() || v > a { v } else { a })
-        }
-        RangeOp::MinOverTime => {
-            values().fold(f64::NAN, |a, v| if a.is_nan() || v < a { v } else { a })
-        }
+        RangeOp::MaxOverTime => eval::max(values()),
+        RangeOp::MinOverTime => eval::min(values()),
         RangeOp::FirstOverTime => first.1,
         RangeOp::LastOverTime => last.1,
-        RangeOp::StdvarOverTime => variance(),
-        RangeOp::StddevOverTime => variance().sqrt(),
+        RangeOp::StdvarOverTime => eval::variance(values()),
+        RangeOp::StddevOverTime => eval::variance(values()).sqrt(),
         RangeOp::QuantileOverTime(q) => quantile(q, values().collect()),
         RangeOp::RateCounter => counter_rate(points, window, end),
     })

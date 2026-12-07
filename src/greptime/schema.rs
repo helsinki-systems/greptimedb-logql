@@ -48,7 +48,6 @@ impl TimeUnit {
 /// `structured_metadata` (JSON) and one string TAG column per stream label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schema {
-    pub database: String,
     pub table: String,
     pub time_column: String,
     pub time_unit: TimeUnit,
@@ -118,7 +117,6 @@ impl Schema {
         }
         label_columns.sort();
         Ok(Self {
-            database: cfg.database.clone(),
             table: cfg.table.clone(),
             time_column,
             time_unit,

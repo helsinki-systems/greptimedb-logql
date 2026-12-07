@@ -265,20 +265,15 @@ pub fn bucket_counts(
         buckets.origin_ns
     );
     let groups = group_exprs(schema, group);
-    let mut cols: Vec<_> = groups
-        .iter()
-        .map(|(expr, name)| format!("{expr} AS {}", quote_ident(name)))
-        .collect();
+    let mut cols = projections(&groups);
     cols.push(to_ns(schema, &bin));
     cols.push(measure_sql(schema, measure));
-    let mut by: Vec<_> = groups.into_iter().map(|(expr, _)| expr).collect();
-    by.push(bin);
     format!(
-        "SELECT {} FROM {} WHERE {} GROUP BY {} LIMIT {limit}",
+        "SELECT {} FROM {} WHERE {}{} LIMIT {limit}",
         cols.join(", "),
         quote_ident(&schema.table),
         where_clause(schema, conditions, range),
-        by.join(", ")
+        group_by(groups.iter().map(|(expr, _)| expr).chain([&bin]))
     )
 }
 
@@ -296,34 +291,11 @@ pub fn decode_buckets(rows: &Rows) -> Result<Vec<(Labels, i64, f64)>, Error> {
         .collect()
 }
 
-/// Label columns with at least one non-empty value in range. `None`: no label columns.
+/// Non-empty values per label column in range (`distinct`: distinct values, i.e. Drilldown's
+/// `detected_labels` cardinality), as one row `count(…) AS "label", …`. `None`: no label
+/// columns.
 #[must_use]
-pub fn label_names(schema: &Schema, conditions: &[String], range: TimeRange) -> Option<String> {
-    per_label(schema, conditions, range, false)
-}
-
-/// Decodes [`label_names`], sorted.
-pub fn decode_label_names(rows: &Rows) -> Result<Vec<String>, Error> {
-    Ok(decode_per_label(rows)?
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect())
-}
-
-/// Number of distinct non-empty values per label column, for Drilldown's `detected_labels`.
-/// `None`: no label columns.
-#[must_use]
-pub fn detected_labels(schema: &Schema, conditions: &[String], range: TimeRange) -> Option<String> {
-    per_label(schema, conditions, range, true)
-}
-
-/// Decodes [`detected_labels`] into `(label, cardinality)`, labels without values left out.
-pub fn decode_detected_labels(rows: &Rows) -> Result<Vec<(String, u64)>, Error> {
-    decode_per_label(rows)
-}
-
-/// `SELECT count([DISTINCT] NULLIF("a", '')) AS "a", …`, one row.
-fn per_label(
+pub fn per_label(
     schema: &Schema,
     conditions: &[String],
     range: TimeRange,
@@ -332,15 +304,13 @@ fn per_label(
     if schema.label_columns.is_empty() {
         return None;
     }
+    let distinct = if distinct { "DISTINCT " } else { "" };
     let cols: Vec<_> = schema
         .label_columns
         .iter()
         .map(|c| {
             let col = quote_ident(c);
-            format!(
-                "count({}NULLIF({col}, '')) AS {col}",
-                if distinct { "DISTINCT " } else { "" }
-            )
+            format!("count({distinct}NULLIF({col}, '')) AS {col}")
         })
         .collect();
     Some(format!(
@@ -351,7 +321,8 @@ fn per_label(
     ))
 }
 
-fn decode_per_label(rows: &Rows) -> Result<Vec<(String, u64)>, Error> {
+/// Decodes [`per_label`] into `(label, count)`, sorted, labels without values left out.
+pub fn decode_per_label(rows: &Rows) -> Result<Vec<(String, u64)>, Error> {
     let Some(row) = rows.rows.first() else {
         return Ok(Vec::new());
     };
@@ -415,13 +386,9 @@ pub fn series(
     if groups.is_empty() {
         return None;
     }
-    let cols: Vec<_> = groups
-        .iter()
-        .map(|(expr, name)| format!("{expr} AS {}", quote_ident(name)))
-        .collect();
     Some(format!(
         "SELECT DISTINCT {} FROM {} WHERE {} LIMIT {limit}",
-        cols.join(", "),
+        projections(&groups).join(", "),
         quote_ident(&schema.table),
         where_clause(schema, conditions, range)
     ))
@@ -438,15 +405,8 @@ pub fn decode_series(rows: &Rows) -> Result<Vec<Labels>, Error> {
 /// Streams, entries and bytes in range.
 #[must_use]
 pub fn stats(schema: &Schema, conditions: &[String], range: TimeRange) -> String {
-    let by: Vec<_> = group_exprs(schema, GroupBy::Streams)
-        .into_iter()
-        .map(|(expr, _)| expr)
-        .collect();
-    let group_by = if by.is_empty() {
-        String::new()
-    } else {
-        format!(" GROUP BY {}", by.join(", "))
-    };
+    let groups = group_exprs(schema, GroupBy::Streams);
+    let group_by = group_by(groups.iter().map(|(expr, _)| expr));
     format!(
         "SELECT count(*), sum(\"entries\"), sum(\"bytes\") FROM (SELECT count(*) AS \"entries\", {} AS \"bytes\" \
          FROM {} WHERE {}{group_by} HAVING count(*) > 0)",
@@ -480,17 +440,9 @@ pub fn volume(
     limit: usize,
 ) -> String {
     let groups = group_exprs(schema, group);
-    let mut cols: Vec<_> = groups
-        .iter()
-        .map(|(expr, name)| format!("{expr} AS {}", quote_ident(name)))
-        .collect();
+    let mut cols = projections(&groups);
     cols.push(format!("{} AS \"__value\"", measure_sql(schema, measure)));
-    let by: Vec<_> = groups.into_iter().map(|(expr, _)| expr).collect();
-    let group_by = if by.is_empty() {
-        String::new()
-    } else {
-        format!(" GROUP BY {}", by.join(", "))
-    };
+    let group_by = group_by(groups.iter().map(|(expr, _)| expr));
     format!(
         "SELECT {} FROM {} WHERE {}{group_by} HAVING count(*) > 0 ORDER BY \"__value\" DESC LIMIT {limit}",
         cols.join(", "),
@@ -567,6 +519,24 @@ fn group_exprs(schema: &Schema, group: GroupBy<'_>) -> Vec<(String, String)> {
     exprs
 }
 
+/// `expr AS "label"` for each group.
+fn projections(groups: &[(String, String)]) -> Vec<String> {
+    groups
+        .iter()
+        .map(|(expr, name)| format!("{expr} AS {}", quote_ident(name)))
+        .collect()
+}
+
+/// ` GROUP BY …`, empty without expressions.
+fn group_by<'a>(exprs: impl Iterator<Item = &'a String>) -> String {
+    let exprs: Vec<&str> = exprs.map(String::as_str).collect();
+    if exprs.is_empty() {
+        String::new()
+    } else {
+        format!(" GROUP BY {}", exprs.join(", "))
+    }
+}
+
 /// A structured metadata value as SQL string, NULL when missing. `None`: no metadata column.
 fn metadata_value(schema: &Schema, key: &str) -> Option<String> {
     let meta = schema.metadata_column.as_ref()?;
@@ -639,7 +609,6 @@ mod tests {
     #[test]
     fn time_range_in_column_unit() {
         let mut schema = Schema {
-            database: "public".into(),
             table: "t".into(),
             time_column: "ts".into(),
             time_unit: crate::greptime::TimeUnit::Millisecond,

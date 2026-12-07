@@ -4,24 +4,48 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
     Engine, FieldSummary, QueryError,
-    line::Labels,
+    line::{Labels, LogLine},
     logs::{self, Prepared},
     matcher::LabelMatcher,
     pipeline::{FieldParser, FieldType, detect_fields},
     sql::{self, Direction, GroupBy, Measure, Stats, TimeRange},
 };
-use crate::greptime::{Rows, Schema};
+use crate::greptime::{self, Rows, Schema};
 
 /// Most label values or series a metadata call returns.
 const MAX_VALUES: usize = 10_000;
 /// Newest lines `detected_fields` inspects, like Grafana's default line limit.
 const DETECT_SAMPLE: usize = 1000;
 
-async fn rows(engine: &Engine, sql: Option<String>) -> Result<Option<Rows>, QueryError> {
-    Ok(match sql {
-        Some(sql) => Some(engine.client.query(&sql).await?),
-        None => None,
-    })
+/// Runs `sql` and decodes the result; no SQL means there's nothing to find.
+async fn fetch<T: Default>(
+    engine: &Engine,
+    sql: Option<String>,
+    decode: impl FnOnce(&Rows) -> Result<T, greptime::Error>,
+) -> Result<T, QueryError> {
+    match sql {
+        Some(sql) => Ok(decode(&engine.client.query(&sql).await?)?),
+        None => Ok(T::default()),
+    }
+}
+
+/// The newest lines `query` selects, which Drilldown's field endpoints inspect.
+async fn sample(
+    engine: &Engine,
+    schema: &Schema,
+    query: &Prepared<'_>,
+    range: TimeRange,
+) -> Result<Vec<LogLine>, QueryError> {
+    logs::select(
+        engine,
+        schema,
+        query,
+        range,
+        Direction::Backward,
+        DETECT_SAMPLE,
+        |_| true,
+    )
+    .await
 }
 
 pub(super) async fn labels(
@@ -30,12 +54,9 @@ pub(super) async fn labels(
     selector: &[LabelMatcher],
     range: TimeRange,
 ) -> Result<Vec<String>, QueryError> {
-    let sql = sql::label_names(schema, &sql::matchers(schema, selector), range);
-    Ok(rows(engine, sql)
-        .await?
-        .map(|r| sql::decode_label_names(&r))
-        .transpose()?
-        .unwrap_or_default())
+    let sql = sql::per_label(schema, &sql::matchers(schema, selector), range, false);
+    let labels = fetch(engine, sql, sql::decode_per_label).await?;
+    Ok(labels.into_iter().map(|(name, _)| name).collect())
 }
 
 pub(super) async fn label_values(
@@ -52,11 +73,7 @@ pub(super) async fn label_values(
         range,
         MAX_VALUES,
     );
-    Ok(rows(engine, sql)
-        .await?
-        .map(|r| sql::decode_label_values(&r))
-        .transpose()?
-        .unwrap_or_default())
+    fetch(engine, sql, sql::decode_label_values).await
 }
 
 /// Union over the selectors; no selectors select everything.
@@ -74,9 +91,7 @@ pub(super) async fn series(
         selectors
     } {
         let sql = sql::series(schema, &sql::matchers(schema, selector), range, MAX_VALUES);
-        if let Some(rows) = rows(engine, sql).await? {
-            out.extend(sql::decode_series(&rows)?);
-        }
+        out.extend(fetch(engine, sql, sql::decode_series).await?);
     }
     Ok(out.into_iter().collect())
 }
@@ -88,7 +103,7 @@ pub(super) async fn stats(
     range: TimeRange,
 ) -> Result<Stats, QueryError> {
     let sql = sql::stats(schema, &sql::matchers(schema, selector), range);
-    Ok(sql::decode_stats(&engine.client.query(&sql).await?)?)
+    fetch(engine, Some(sql), sql::decode_stats).await
 }
 
 /// Bytes per combination of the selector's label names, like Loki's volume.
@@ -109,7 +124,7 @@ pub(super) async fn volume(
         Measure::Bytes,
         limit,
     );
-    Ok(sql::decode_volume(&engine.client.query(&sql).await?)?)
+    fetch(engine, Some(sql), sql::decode_volume).await
 }
 
 pub(super) async fn detected_labels(
@@ -118,12 +133,8 @@ pub(super) async fn detected_labels(
     selector: &[LabelMatcher],
     range: TimeRange,
 ) -> Result<Vec<(String, u64)>, QueryError> {
-    let sql = sql::detected_labels(schema, &sql::matchers(schema, selector), range);
-    Ok(rows(engine, sql)
-        .await?
-        .map(|r| sql::decode_detected_labels(&r))
-        .transpose()?
-        .unwrap_or_default())
+    let sql = sql::per_label(schema, &sql::matchers(schema, selector), range, true);
+    fetch(engine, sql, sql::decode_per_label).await
 }
 
 /// Fields of the newest lines `log` selects (after its pipeline), merged by label like
@@ -136,16 +147,7 @@ pub(super) async fn detected_fields(
     range: TimeRange,
     limit: usize,
 ) -> Result<Vec<FieldSummary>, QueryError> {
-    let lines = logs::select(
-        engine,
-        schema,
-        query,
-        range,
-        Direction::Backward,
-        DETECT_SAMPLE,
-        |_| true,
-    )
-    .await?;
+    let lines = sample(engine, schema, query, range).await?;
     let mut fields: BTreeMap<String, Field> = BTreeMap::new();
     for line in &lines {
         for f in detect_fields(line) {
@@ -189,16 +191,7 @@ pub(super) async fn detected_field_values(
     range: TimeRange,
     limit: usize,
 ) -> Result<Vec<String>, QueryError> {
-    let lines = logs::select(
-        engine,
-        schema,
-        query,
-        range,
-        Direction::Backward,
-        DETECT_SAMPLE,
-        |_| true,
-    )
-    .await?;
+    let lines = sample(engine, schema, query, range).await?;
     let mut values = BTreeSet::new();
     for line in &lines {
         values.extend(

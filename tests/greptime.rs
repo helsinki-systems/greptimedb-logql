@@ -504,8 +504,12 @@ async fn aggregations() {
         sql::Stats::default()
     );
 
-    let names = sql::decode_label_names(&query(sql::label_names(&schema, &[], ALL).unwrap()).await)
-        .unwrap();
+    let names: Vec<_> =
+        sql::decode_per_label(&query(sql::per_label(&schema, &[], ALL, false).unwrap()).await)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
     assert_eq!(names, ["job", "level", "nodename", "service_name", "unit"]);
 
     let values = |name: &str, conditions: &[String]| {
@@ -543,7 +547,7 @@ async fn aggregations() {
     );
 
     let detected =
-        sql::decode_detected_labels(&query(sql::detected_labels(&schema, &[], ALL).unwrap()).await)
+        sql::decode_per_label(&query(sql::per_label(&schema, &[], ALL, true).unwrap()).await)
             .unwrap();
     assert_eq!(
         detected,

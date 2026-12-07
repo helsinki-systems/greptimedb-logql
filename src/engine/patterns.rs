@@ -33,10 +33,6 @@ const SAMPLE: usize = 10_000;
 const MAX_PATTERNS: usize = 300;
 /// Smallest bucket, Loki's `TimeResolution`.
 const MIN_STEP: Duration = Duration::from_secs(10);
-/// Levels with their own clusters; other values count as `unknown`.
-const LEVELS: [&str; 7] = [
-    "trace", "debug", "info", "warn", "error", "fatal", "critical",
-];
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
 // Drain settings: Loki's `DefaultConfig` and limits in `train`.
@@ -115,16 +111,14 @@ fn patterns(mut lines: Vec<LogLine>, step: Duration) -> Vec<Pattern> {
     out
 }
 
-/// Loki's pattern level: the lowercased `detected_level` if it's a known level.
+/// Loki's pattern level: the lowercased `detected_level` if it's a known level, else
+/// `unknown`.
 fn level_of(line: &LogLine) -> &'static str {
-    let detected = line
-        .metadata
-        .get(level::LABEL)
-        .map(|l| l.to_lowercase())
-        .unwrap_or_default();
-    LEVELS
-        .into_iter()
-        .find(|l| *l == detected)
+    let detected = line.metadata.get(level::LABEL).map_or("", String::as_str);
+    level::LEVELS
+        .iter()
+        .map(|(_, level)| *level)
+        .find(|l| l.eq_ignore_ascii_case(detected))
         .unwrap_or(level::UNKNOWN)
 }
 
