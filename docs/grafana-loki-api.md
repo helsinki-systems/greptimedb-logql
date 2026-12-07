@@ -2,7 +2,7 @@
 
 Researched 2026-12 from the sources below; the spec the `api` module implements.
 
-Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`, `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts}`), github.com/grafana/grafana-prometheus-datasource (`pkg/promlib/converter/prom.go`), github.com/grafana/logs-drilldown v3.2 (`src/services/*`, `src/Components/*`), github.com/grafana/loki (`docs/sources/reference/loki-http-api.md`, `pkg/loghttp/params.go`, `pkg/util/marshal/`, `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`).
+Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`, `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts,LiveStreams.ts}`), github.com/grafana/grafana-prometheus-datasource (`pkg/promlib/converter/prom.go`), github.com/grafana/logs-drilldown v3.2 (`src/services/*`, `src/Components/*`), github.com/grafana/loki (`docs/sources/reference/loki-http-api.md`, `pkg/loghttp/{params.go,tail.go}`, `pkg/querier/tail/`, `pkg/util/marshal/`, `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`).
 
 ## Request paths
 
@@ -27,7 +27,7 @@ Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthche
 | `GET /loki/api/v1/patterns` | Drilldown Patterns tab | `{"status":"success","data":[]}` is acceptable |
 | `GET /loki/api/v1/drilldown-limits` | Drilldown (optional) | if 200, **must** contain `limits`: `{"limits":{"retention_period":"0s","max_entries_limit_per_query":5000,"volume_enabled":true,"discover_log_levels":true},"pattern_ingester_enabled":false,"version":"3.6.0"}` |
 | `GET /loki/api/v1/status/buildinfo`, `format_query` | never called | cheap to add |
-| `/loki/api/v1/tail` (websocket) | Explore Live only | optional |
+| `/loki/api/v1/tail` (websocket) | Explore Live only | Browser websocket through the datasource proxy: only `query`, no headers. Messages `{"streams":[{"stream":{…},"values":[["<ns>","line"]]}]}`. A close frame's reason is shown as the error; code 1006 is retried every 5s |
 
 Health check: instant `vector(1)+vector(1)` at `time=4000000000` (10 digits → **seconds**). Must return exactly one series with value 2:
 `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[4,"2"]}]}}`

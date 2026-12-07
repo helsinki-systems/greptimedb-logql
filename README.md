@@ -43,6 +43,8 @@ lists them all.
 | `--max-scan-rows` | `MAX_SCAN_ROWS` | `1000000` | Most rows fetched for stages that can't run in SQL |
 | `--max-series` | `MAX_SERIES` | `2000` | Most series a metric query returns |
 | `--max-points` | `MAX_POINTS` | `11000` | Most points per series in a range query |
+| `--max-tails` | `MAX_TAILS` | `32` | Most concurrent live tails; more are closed with an error |
+| `--tail-poll-interval` | `TAIL_POLL_INTERVAL` | `1s` | How often a live tail polls GreptimeDB for new lines |
 | `--otel-endpoint` | `OTEL_ENDPOINT` | | OTLP gRPC endpoint for traces; needs the `otel` cargo feature |
 
 Logs go to stdout; `RUST_LOG` sets the level (default `info`). Built with `--features otel`, the
@@ -107,9 +109,10 @@ cargo clippy --all-targets --features otel
 **Endpoints** (under `/loki/api/v1/`): `query`, `query_range`, `labels`, `label/<name>/values`,
 `series`, `index/stats`, `index/volume`, `index/volume_range`, `detected_labels`,
 `detected_fields`, `detected_field/<name>/values`, `patterns` (always empty), `drilldown-limits`,
-`status/buildinfo`, `format_query`, plus `/ready`. Responses honour
-`X-Loki-Response-Encoding-Flags: categorize-labels`. [docs/grafana-loki-api.md](docs/grafana-loki-api.md)
-describes what Grafana and Drilldown need from each.
+`status/buildinfo`, `format_query`, `tail` (websocket, for Explore's Live mode), plus `/ready`.
+Responses honour `X-Loki-Response-Encoding-Flags: categorize-labels`.
+[docs/grafana-loki-api.md](docs/grafana-loki-api.md) describes what Grafana and Drilldown need
+from each.
 
 **Queries**: stream selectors, all line filters (`|=`, `!=`, `|~`, `!~`, `|>`, `!>`, with `or`),
 `json`, `logfmt`, `regexp`, `pattern`, `unpack`, label filters (string, number, duration, bytes),
@@ -125,7 +128,11 @@ Everything else runs in-process on the fetched rows, bounded by `--max-scan-rows
 
 ### Limitations
 
-- No live tailing (`/tail`) and no patterns (the Drilldown tab stays empty).
+- No patterns (the Drilldown tab stays empty).
+- Live tailing polls GreptimeDB every `--tail-poll-interval`. Each poll re-reads the last 10s and
+  skips lines it already sent, so lines that arrive up to 10s after their timestamp (e.g. batched
+  by the shipper) still show up, once; later ones are missed. A poll sends at most `--max-entries`
+  lines, the rest follow with the next poll.
 - Metric queries whose range isn't a multiple of a common divisor with the step (e.g. `[61s]` at a
   60s step) are rejected rather than approximated.
 - Series labels include structured metadata, as in Loki 3, so a bare `count_over_time` over lines
