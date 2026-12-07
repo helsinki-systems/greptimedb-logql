@@ -15,7 +15,6 @@ use axum::{
 
 use crate::{
     engine::{Engine, QueryError},
-    greptime,
     logql::ParseError,
 };
 
@@ -95,22 +94,9 @@ impl From<QueryError> for ApiError {
     fn from(e: QueryError) -> Self {
         match e {
             QueryError::BadRequest(msg) | QueryError::Limit(msg) => Self::BadRequest(msg),
-            QueryError::Greptime(e) if rejected_as_invalid(&e) => Self::BadRequest(e.to_string()),
             QueryError::Greptime(e) => Self::Internal(e.to_string()),
         }
     }
-}
-
-/// GreptimeDB status codes for requests it refuses as invalid: `Unsupported`,
-/// `InvalidArguments`, `InvalidSyntax`, `PlanQuery`.
-fn rejected_as_invalid(e: &greptime::Error) -> bool {
-    matches!(
-        e,
-        greptime::Error::Greptime {
-            code: 1001 | 1004 | 2000 | 3000,
-            ..
-        }
-    )
 }
 
 #[cfg(test)]
@@ -128,7 +114,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{GreptimeConfig, Limits},
-        greptime::{Client, SchemaCache},
+        greptime::{self, Client, SchemaCache},
     };
 
     /// An engine pointing at nothing; the requests below never reach GreptimeDB.
@@ -317,20 +303,12 @@ mod tests {
 
     #[test]
     fn error_status() {
-        let greptime = |code| {
-            QueryError::Greptime(greptime::Error::Greptime {
-                code,
-                msg: "x".into(),
-            })
-        };
         for (err, want) in [
             (QueryError::BadRequest("x".into()), StatusCode::BAD_REQUEST),
             (QueryError::Limit("x".into()), StatusCode::BAD_REQUEST),
-            (greptime(2000), StatusCode::BAD_REQUEST),
-            (greptime(3000), StatusCode::BAD_REQUEST),
-            (greptime(1003), StatusCode::INTERNAL_SERVER_ERROR),
+            (greptime::Error::TooLarge(1).into(), StatusCode::BAD_REQUEST),
             (
-                QueryError::Greptime(greptime::Error::Decode("x".into())),
+                greptime::Error::Decode("x".into()).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ] {

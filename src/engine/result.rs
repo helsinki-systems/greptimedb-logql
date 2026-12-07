@@ -89,10 +89,20 @@ pub enum QueryError {
     /// The query is invalid or unsupported (HTTP 400)
     #[error("{0}")]
     BadRequest(String),
-    /// A limit from `config::Limits` was hit (HTTP 400)
+    /// A limit from `config::Limits` or on GreptimeDB's response size was hit (HTTP 400)
     #[error("{0}")]
     Limit(String),
-    /// GreptimeDB failed (HTTP 500, or 400 for SQL it rejected as invalid)
+    /// GreptimeDB failed (HTTP 500). Queries are validated before SQL is built, so this is
+    /// never the user's fault.
     #[error(transparent)]
-    Greptime(#[from] greptime::Error),
+    Greptime(greptime::Error),
+}
+
+impl From<greptime::Error> for QueryError {
+    fn from(e: greptime::Error) -> Self {
+        match e {
+            greptime::Error::TooLarge(_) => Self::Limit(e.to_string()),
+            e => Self::Greptime(e),
+        }
+    }
 }
