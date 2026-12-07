@@ -8,6 +8,7 @@ mod eval;
 pub mod level;
 pub mod line;
 mod logs;
+pub mod matcher;
 mod metadata;
 mod patterns;
 pub mod pipeline;

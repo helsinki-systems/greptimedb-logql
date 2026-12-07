@@ -3,7 +3,7 @@
 use regex::Regex;
 
 use crate::{
-    engine::level,
+    engine::{level, matcher::LabelMatcher},
     greptime::Schema,
     logql::ast::{
         LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, LogExpr, MatchOp, Matcher, Stage,
@@ -76,9 +76,10 @@ pub fn pushdown(schema: &Schema, log: &LogExpr) -> Result<Pushdown, regex::Error
 pub fn matchers(schema: &Schema, selector: &[Matcher]) -> Result<Vec<String>, regex::Error> {
     let mut conditions = Vec::new();
     for m in selector {
+        let m = LabelMatcher::new(m)?;
         let cond = if schema.is_label(&m.name) {
-            column_matcher(&quote_ident(&m.name), true, m)?
-        } else if matches(m, "")? {
+            column_matcher(&quote_ident(&m.name), true, &m)
+        } else if m.matches("") {
             Cond::True
         } else {
             Cond::False
@@ -118,11 +119,6 @@ impl Cond {
     }
 }
 
-/// Loki anchors label regexes; `(?s)` like Prometheus.
-fn anchored(re: &str) -> String {
-    format!("^(?s:{re})$")
-}
-
 /// A regex as SQL literal. `DataFusion` rewrites literal-only regexes (`a\\b`, `x$`) to `LIKE`
 /// without escaping backslashes, so `\\d` would match `d`. A capture group stops that rewrite.
 fn regex_str(re: &str) -> String {
@@ -133,33 +129,24 @@ fn regex_str(re: &str) -> String {
     }
 }
 
-fn matches(m: &Matcher, value: &str) -> Result<bool, regex::Error> {
-    Ok(match m.op {
-        MatchOp::Eq => m.value == value,
-        MatchOp::Neq => m.value != value,
-        MatchOp::Re => Regex::new(&anchored(&m.value))?.is_match(value),
-        MatchOp::Nre => !Regex::new(&anchored(&m.value))?.is_match(value),
-    })
-}
-
 /// `expr op value`. A NULL `expr` acts like `""`; `IS NULL` is only added when the matcher
 /// accepts `""`, so plain comparisons stay index-friendly.
-fn column_matcher(expr: &str, nullable: bool, m: &Matcher) -> Result<Cond, regex::Error> {
-    let accepts_empty = matches(m, "")?;
+fn column_matcher(expr: &str, nullable: bool, m: &LabelMatcher) -> Cond {
+    let re = || regex_str(m.regex().map_or("", Regex::as_str));
     let cond = match (m.op, m.value.as_str()) {
-        (MatchOp::Re, ".*") => return Ok(Cond::True),
-        (MatchOp::Nre, ".*") => return Ok(Cond::False),
+        (MatchOp::Re, ".*") => return Cond::True,
+        (MatchOp::Nre, ".*") => return Cond::False,
         (MatchOp::Eq, v) => format!("{expr} = {}", quote_str(v)),
         (MatchOp::Neq, v) => format!("{expr} <> {}", quote_str(v)),
         (MatchOp::Re, ".+") => format!("{expr} <> ''"),
-        (MatchOp::Re, v) => format!("{expr} ~ {}", regex_str(&anchored(v))),
-        (MatchOp::Nre, v) => format!("{expr} !~ {}", regex_str(&anchored(v))),
+        (MatchOp::Re, _) => format!("{expr} ~ {}", re()),
+        (MatchOp::Nre, _) => format!("{expr} !~ {}", re()),
     };
-    Ok(Cond::Sql(if nullable && accepts_empty {
+    Cond::Sql(if nullable && m.matches("") {
         format!("{expr} IS NULL OR {cond}")
     } else {
         cond
-    }))
+    })
 }
 
 fn line_filter(
@@ -210,17 +197,19 @@ fn label_filter(
     Ok(match filter {
         LabelFilter::And(a, b) => both(a, b)?.map(|(a, b)| a.and(b)),
         LabelFilter::Or(a, b) => both(a, b)?.map(|(a, b)| a.or(b)),
-        LabelFilter::Matcher(m) if !parsed && schema.is_label(&m.name) => {
-            Some(column_matcher(&quote_ident(&m.name), true, m)?)
-        }
+        LabelFilter::Matcher(m) if !parsed && schema.is_label(&m.name) => Some(column_matcher(
+            &quote_ident(&m.name),
+            true,
+            &LabelMatcher::new(m)?,
+        )),
         LabelFilter::Matcher(m) if m.name == level::LABEL => Some(column_matcher(
             &format!("({})", detected_level(schema)),
             false,
-            m,
-        )?),
+            &LabelMatcher::new(m)?,
+        )),
         LabelFilter::Matcher(m) if !parsed && !m.name.starts_with("__") => {
             match metadata_value(schema, &m.name) {
-                Some(value) => Some(column_matcher(&value, true, m)?),
+                Some(value) => Some(column_matcher(&value, true, &LabelMatcher::new(m)?)),
                 None => None,
             }
         }

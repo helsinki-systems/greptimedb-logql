@@ -16,11 +16,11 @@ use regex::Regex;
 
 pub use self::detect::{DetectedField, FieldParser, FieldType, detect_fields};
 use self::{json::JsonParser, logfmt::LogfmtParser, pattern::Pattern, template::Template};
-use super::line::LogLine;
+use super::{line::LogLine, matcher::LabelMatcher};
 use crate::{
     logql::ast::{
-        CmpOp, LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Matcher, Parser,
-        Stage, Unwrap, UnwrapConversion,
+        CmpOp, LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, Matcher, Parser, Stage,
+        Unwrap, UnwrapConversion,
     },
     units::{duration_seconds, go_duration, parse_bytes, parse_float, u64_to_f64},
 };
@@ -321,51 +321,15 @@ impl LineMatch {
 // ---------------------------------------------------------------------------------------------
 // Label filters
 
-/// A string matcher; regexes are anchored on both ends and `.` matches newlines, as in Loki.
-#[derive(Debug)]
-struct StrMatch {
-    negate: bool,
-    kind: StrMatchKind,
-}
-
-#[derive(Debug)]
-enum StrMatchKind {
-    Eq(String),
-    Re(Regex),
-}
-
-impl StrMatch {
-    fn new(op: MatchOp, value: &str) -> Result<Self, CompileError> {
-        let kind = match op {
-            MatchOp::Eq | MatchOp::Neq => StrMatchKind::Eq(value.to_owned()),
-            MatchOp::Re | MatchOp::Nre => StrMatchKind::Re(
-                Regex::new(&format!("^(?s:{value})$"))
-                    .map_err(|e| CompileError(format!("label matcher: {e}")))?,
-            ),
-        };
-        Ok(Self {
-            negate: matches!(op, MatchOp::Neq | MatchOp::Nre),
-            kind,
-        })
-    }
-
-    fn matches(&self, value: &str) -> bool {
-        let hit = match &self.kind {
-            StrMatchKind::Eq(s) => s == value,
-            StrMatchKind::Re(re) => re.is_match(value),
-        };
-        hit != self.negate
-    }
+fn label_matcher(m: &Matcher) -> Result<LabelMatcher, CompileError> {
+    LabelMatcher::new(m).map_err(|e| CompileError(format!("label matcher: {e}")))
 }
 
 #[derive(Debug)]
 enum Filter {
     And(Box<Filter>, Box<Filter>),
     Or(Box<Filter>, Box<Filter>),
-    Str {
-        name: String,
-        m: StrMatch,
-    },
+    Str(LabelMatcher),
     Number {
         name: String,
         op: CmpOp,
@@ -388,10 +352,7 @@ impl Filter {
         Ok(match f {
             LabelFilter::And(a, b) => Self::And(Box::new(Self::new(a)?), Box::new(Self::new(b)?)),
             LabelFilter::Or(a, b) => Self::Or(Box::new(Self::new(a)?), Box::new(Self::new(b)?)),
-            LabelFilter::Matcher(Matcher { name, op, value }) => Self::Str {
-                name: name.clone(),
-                m: StrMatch::new(*op, value)?,
-            },
+            LabelFilter::Matcher(m) => Self::Str(label_matcher(m)?),
             LabelFilter::Number { name, op, value } => Self::Number {
                 name: name.clone(),
                 op: *op,
@@ -420,7 +381,7 @@ impl Filter {
                 b.process(line) && left
             }
             Self::Or(a, b) => a.process(line) || b.process(line),
-            Self::Str { name, m } => m.matches(line.get(name).unwrap_or_default()),
+            Self::Str(m) => m.matches(line.get(&m.name).unwrap_or_default()),
             Self::Number { name, op, value } => {
                 compare_label(line, name, parse_float, |v| cmp(*op, &v, value))
             }
@@ -538,23 +499,20 @@ impl FormatOp {
 #[derive(Debug)]
 enum Selector {
     Name(String),
-    Matcher { name: String, m: StrMatch },
+    Matcher(LabelMatcher),
 }
 
 impl Selector {
     fn new(sel: &LabelSelector) -> Result<Self, CompileError> {
         Ok(match sel {
             LabelSelector::Name(n) => Self::Name(n.clone()),
-            LabelSelector::Matcher(Matcher { name, op, value }) => Self::Matcher {
-                name: name.clone(),
-                m: StrMatch::new(*op, value)?,
-            },
+            LabelSelector::Matcher(m) => Self::Matcher(label_matcher(m)?),
         })
     }
 
     fn name(&self) -> &str {
         match self {
-            Self::Name(n) | Self::Matcher { name: n, .. } => n,
+            Self::Name(n) | Self::Matcher(LabelMatcher { name: n, .. }) => n,
         }
     }
 
@@ -563,7 +521,7 @@ impl Selector {
         self.name() == name
             && match self {
                 Self::Name(_) => true,
-                Self::Matcher { m, .. } => m.matches(line.get(name).unwrap_or_default()),
+                Self::Matcher(m) => m.matches(line.get(name).unwrap_or_default()),
             }
     }
 }

@@ -5,9 +5,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use regex::Regex;
-
-use super::{QueryError, QueryParams, QueryResult, Sample, Series, line::Labels};
+use super::{
+    QueryError, QueryParams, QueryResult, Sample, Series, line::Labels, matcher::anchored,
+};
 use crate::logql::ast::{
     BinaryExpr, BinaryOp, GroupModifier, Grouping, LabelReplace, RangeAgg, RangeOp, SampleExpr,
     VectorMatching, VectorOp,
@@ -584,7 +584,7 @@ fn result_metric(many: &Labels, one: &Labels, matching: Option<&VectorMatching>)
 }
 
 fn label_replace(tracks: Vec<Track>, lr: &LabelReplace) -> Result<Vec<Track>, QueryError> {
-    let re = Regex::new(&format!("^(?s:{})$", lr.regex))
+    let re = anchored(&lr.regex)
         .map_err(|e| QueryError::BadRequest(format!("invalid regex in label_replace: {e}")))?;
     let mut out = Output::new(tracks.first().map_or(0, |t| t.values.len()));
     for t in tracks {
