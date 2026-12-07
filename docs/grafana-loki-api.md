@@ -1,50 +1,77 @@
 # What Grafana needs from the Loki API
 
-Researched 2026-12 from the sources below; the spec the `api` module implements.
+This is the spec the `api` module implements. It comes from reading the sources below in
+December 2026.
 
-Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`, `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts,LiveStreams.ts}`), github.com/grafana/grafana-prometheus-datasource (`pkg/promlib/converter/prom.go`), github.com/grafana/logs-drilldown v3.2 (`src/services/*`, `src/Components/*`), github.com/grafana/loki (`docs/sources/reference/loki-http-api.md`, `pkg/loghttp/{params.go,tail.go}`, `pkg/querier/tail/`, `pkg/util/marshal/`, `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`, `pkg/pattern/{drain/,ingester_querier.go}`).
+Sources:
+- github.com/grafana/grafana-loki-datasource: `pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`,
+  `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts,LiveStreams.ts}`
+- github.com/grafana/grafana-prometheus-datasource: `pkg/promlib/converter/prom.go`
+- github.com/grafana/logs-drilldown v3.2: `src/services/*`, `src/Components/*`
+- github.com/grafana/loki: `docs/sources/reference/loki-http-api.md`,
+  `pkg/loghttp/{params.go,tail.go}`, `pkg/querier/tail/`, `pkg/util/marshal/`,
+  `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`,
+  `pkg/pattern/{drain/,ingester_querier.go}`
 
 ## Request paths
 
-- Data queries come from Grafana's backend: `GET /loki/api/v1/query` / `query_range`. Headers: always `X-Loki-Response-Encoding-Flags: categorize-labels`; maybe `X-Query-Tags`, `X-Scope-OrgID` (ignorable).
-- Metadata ("resource") calls are proxied by the plugin to `GET <url>/loki/api/v1/<path>?<query>`. 2xx bodies pass through; 4xx become `{"message": <your .message or text>}`; 5xx become plugin errors.
-- Query splitting is on by default: range queries arrive as ≤1 day sub-requests, several per panel.
+- Grafana's backend sends data queries to `GET /loki/api/v1/query` and `query_range`. It always
+  sets `X-Loki-Response-Encoding-Flags: categorize-labels` and sometimes `X-Query-Tags` or
+  `X-Scope-OrgID`, which we ignore.
+- The plugin proxies metadata ("resource") calls to `GET <url>/loki/api/v1/<path>?<query>`.
+  It passes 2xx bodies through, wraps 4xx bodies as `{"message": <your .message or text>}` and
+  turns 5xx into plugin errors.
+- Query splitting is on by default. Range queries arrive as sub-requests of at most one day,
+  several per panel.
 
 ## Endpoints
 
-| Endpoint | Needed by | Notes |
+| Endpoint | Used by | Notes |
 |---|---|---|
-| `GET /loki/api/v1/query` | health check, instant panels, Drilldown log count | `query`, `direction`, `limit`, `time` |
-| `GET /loki/api/v1/query_range` | everything | `query`, `direction`, `limit`, `start`, `end` (ns), `step="<n>ms"` (ignore for log queries). start inclusive, end exclusive (log context relies on it) |
-| `GET /loki/api/v1/labels` | label browser, variables, log context | `start`, `end`, optional `query`. Only indexed (stream) labels |
-| `GET /loki/api/v1/label/<name>/values` | same | `start`, `end`, optional `query`. Also asked for `__stream_shard__` (empty list is fine) |
-| `GET /loki/api/v1/series` | label browser | `match[]`, `start`, `end` |
-| `GET /loki/api/v1/index/stats` | query size estimate (errors ignored) | `{"streams":1,"chunks":1,"entries":1,"bytes":1}` |
-| `GET /loki/api/v1/index/volume` | **Drilldown landing page** | `query={service_name=~`.+`}` (+ extra matchers), ISO `start`/`end`, `limit=5000`. Group by every label named in the selector. Vector result |
-| `GET /loki/api/v1/detected_labels` | Drilldown tabs, Labels tab | `query` may be **empty**. `{"detectedLabels":[{"label":"cluster","cardinality":3}]}`; Loki omits all-ID-like labels except cluster/namespace/instance/pod |
-| `GET /loki/api/v1/detected_fields` | Drilldown Fields tab | `query` is a full log pipeline. `{"fields":[{"label":"status","type":"int","cardinality":5,"parsers":["logfmt"]}, {"label":"method","type":"string","cardinality":4,"parsers":["json"],"jsonPath":["request","method"]}, {"label":"pod","type":"string","cardinality":3,"parsers":null}],"limit":1000}`. `parsers: null` = structured metadata. Types `string int float boolean duration bytes`. Drilldown hides `level`, `level_extracted`, `detected_level` |
+| `GET /loki/api/v1/query` | health check, instant panels, Drilldown log count | Params `query`, `direction`, `limit`, `time`. |
+| `GET /loki/api/v1/query_range` | everything | Params `query`, `direction`, `limit`, `start`, `end` (ns) and `step="<n>ms"`, which log queries ignore. `start` is inclusive and `end` exclusive; log context relies on that. |
+| `GET /loki/api/v1/labels` | label browser, variables, log context | Params `start`, `end`, optional `query`. Returns indexed (stream) labels only. |
+| `GET /loki/api/v1/label/<name>/values` | same | Params `start`, `end`, optional `query`. Grafana also asks for `__stream_shard__`; an empty list is fine. |
+| `GET /loki/api/v1/series` | label browser | Params `match[]`, `start`, `end`. |
+| `GET /loki/api/v1/index/stats` | query size estimate, which ignores errors | `{"streams":1,"chunks":1,"entries":1,"bytes":1}` |
+| `GET /loki/api/v1/index/volume` | Drilldown landing page | `query={service_name=~`.+`}` plus extra matchers, ISO `start`/`end`, `limit=5000`. Groups by every label named in the selector and returns a vector. |
+| `GET /loki/api/v1/detected_labels` | Drilldown tabs, Labels tab | `query` may be empty. Returns `{"detectedLabels":[{"label":"cluster","cardinality":3}]}`. Loki leaves out labels whose values all look like IDs, except cluster, namespace, instance and pod. |
+| `GET /loki/api/v1/detected_fields` | Drilldown Fields tab | `query` is a full log pipeline. Returns `{"fields":[{"label":"status","type":"int","cardinality":5,"parsers":["logfmt"]}, {"label":"method","type":"string","cardinality":4,"parsers":["json"],"jsonPath":["request","method"]}, {"label":"pod","type":"string","cardinality":3,"parsers":null}],"limit":1000}`. `parsers: null` marks structured metadata. Types are `string int float boolean duration bytes`. Drilldown hides `level`, `level_extracted` and `detected_level`. |
 | `GET /loki/api/v1/detected_field/<name>/values` | Drilldown field value pickers | `{"values":["GET","POST"],"limit":1000}` |
-| `GET /loki/api/v1/patterns` | Drilldown Patterns tab | `query={service_name="api"}` (selector only), ISO `start`/`end`, `step` = panel interval (e.g. `15s`). `{"status":"success","data":[{"pattern":"ts=<_> level=info msg=<_>","level":"info","samples":[[<unix s>,<count>]]}]}`, most frequent first (Loki: at most 300, step ≥ 10s). Drilldown merges entries with the same pattern across levels, keeps 500 and filters with `\|> "<pattern>"`, so a pattern must match its lines under `\|>` |
-| `GET /loki/api/v1/drilldown-limits` | Drilldown (optional) | if 200, **must** contain `limits`: `{"limits":{"retention_period":"0s","max_entries_limit_per_query":5000,"volume_enabled":true,"discover_log_levels":true},"pattern_ingester_enabled":true,"version":"3.6.0"}`. `pattern_ingester_enabled: false` turns off Drilldown's patterns queries |
-| `GET /loki/api/v1/status/buildinfo`, `format_query`, `index/volume_range` | never called | not served |
-| `/loki/api/v1/tail` (websocket) | Explore Live only | Browser websocket through the datasource proxy: only `query`, no headers. Messages `{"streams":[{"stream":{…},"values":[["<ns>","line"]]}]}`. A close frame's reason is shown as the error; code 1006 is retried every 5s |
+| `GET /loki/api/v1/patterns` | Drilldown Patterns tab | `query={service_name="api"}` (a selector), ISO `start`/`end`, `step` set to the panel interval such as `15s`. Returns `{"status":"success","data":[{"pattern":"ts=<_> level=info msg=<_>","level":"info","samples":[[<unix s>,<count>]]}]}`, most frequent first. Loki returns at most 300 patterns with a step of at least 10s. Drilldown merges equal patterns across levels, keeps 500 and filters with `\|> "<pattern>"`, so each pattern has to match its own lines under `\|>`. |
+| `GET /loki/api/v1/drilldown-limits` | Drilldown, optional | A 200 response has to contain `limits`: `{"limits":{"retention_period":"0s","max_entries_limit_per_query":5000,"volume_enabled":true,"discover_log_levels":true},"pattern_ingester_enabled":true,"version":"3.6.0"}`. With `pattern_ingester_enabled: false` Drilldown sends no patterns queries. |
+| `GET /loki/api/v1/status/buildinfo`, `format_query`, `index/volume_range` | nothing | We don't serve them. |
+| `/loki/api/v1/tail` (websocket) | Explore Live mode | The browser connects through the datasource proxy and sends only `query`, without headers. Messages look like `{"streams":[{"stream":{…},"values":[["<ns>","line"]]}]}`. Grafana shows a close frame's reason as the error and retries code 1006 every 5 seconds. |
 
-Health check: instant `vector(1)+vector(1)` at `time=4000000000` (10 digits → **seconds**). Must return exactly one series with value 2:
+The health check runs the instant query `vector(1)+vector(1)` at `time=4000000000`. That value
+has 10 digits, so it means seconds. The response has to contain exactly one series with the
+value 2:
 `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[4,"2"]}]}}`
 
 ## Response formats
 
-- `data.resultType` is mandatory. Errors: non-2xx with `{"message": …}` or `status:"error"` + `errorType`/`error`. Top-level `warnings: [..]` become notices.
-- Streams: `{"stream":{…},"values":[["<ns string>","line"]]}`, ordered by `direction`; `limit` is total across streams.
-- Matrix: `{"metric":{…},"values":[[<secs number>,"<value string>"]]}` ascending. Vector: `"value":[secs,"v"]`. Scalar: `"result":[secs,"v"]`.
-- `data.stats` is optional (`stats.summary.{totalBytesProcessed,totalLinesProcessed,execTime,…}`).
-- **categorize-labels** (recommended): set `data.encodingFlags: ["categorize-labels"]`; then **every** value is a 3-tuple whose third element is `{}` or `{"structuredMetadata":{…},"parsed":{…}}` (empty groups omitted), and `stream` holds indexed labels only. Never send 3-tuples without the flag.
-- Level: Grafana uses `detected_level ?? level` from the merged labels.
+- Every response needs `data.resultType`. Errors are either a non-2xx status with
+  `{"message": …}` or `status:"error"` with `errorType` and `error`. Grafana shows a top-level
+  `warnings` array as notices.
+- A stream looks like `{"stream":{…},"values":[["<ns string>","line"]]}`. Entries follow
+  `direction`, and `limit` counts across all streams.
+- A matrix series looks like `{"metric":{…},"values":[[<seconds>,"<value>"]]}` with ascending
+  times. A vector sample has `"value":[seconds,"v"]` and a scalar has `"result":[seconds,"v"]`.
+- `data.stats` is optional. We don't send it.
+- With categorize-labels, the response sets `data.encodingFlags: ["categorize-labels"]`. Every
+  value is then a 3-tuple whose third element is `{}` or
+  `{"structuredMetadata":{…},"parsed":{…}}`, leaving out empty groups, and `stream` holds only
+  indexed labels. A response without the flag must not contain 3-tuples.
+- Grafana takes the level from `detected_level`, else from `level`, in the merged labels.
 
 ## Logs Drilldown
 
-- Service list: `index/volume` over the primary label (default `service_name`, must be an indexed label); other tabs from `detected_labels` with empty query.
-- `detected_level` is structured metadata (no parser needed). Values `debug info warn error fatal critical trace unknown`. Series without it show as "logs".
+- The service list comes from `index/volume` over the primary label, `service_name` by default,
+  which has to be an indexed label. The other tabs come from `detected_labels` with an empty
+  query.
+- `detected_level` is structured metadata, so filtering on it needs no parser. Its values are
+  `debug info warn error fatal critical trace unknown`. Drilldown shows series without it as
+  "logs".
 - Queries it sends (after Grafana substitutes `$__auto`/`$__range`; expect runs of whitespace):
   - `sum by (detected_level) (count_over_time({ service_name="api", cluster="prod" } [1m]))`
   - ``{service_name=`api` } | detected_level=`error` or detected_level=`` ``
@@ -59,7 +86,11 @@ Health check: instant `vector(1)+vector(1)` at `time=4000000000` (10 digits → 
 
 ## Parameters
 
-- `start`/`end`/`time` (Loki `parseTimestampValue`): contains `.` → float seconds; integer ≤10 digits → seconds, else ns; otherwise RFC3339Nano. Defaults: end = now, start = end − 1h.
-- `step`: float seconds or Prometheus duration (Grafana sends `<n>ms`). Default `max(floor(range_s/250), 1)`s.
-- `direction`: `backward` (default) / `forward`, case-insensitive.
-- `limit`: default 100; Grafana sends maxLines (1000). Ignore for metric queries.
+- `start`, `end` and `time` follow Loki's `parseTimestampValue`. A value containing `.` is float
+  seconds. An integer with up to 10 digits is seconds, a longer one nanoseconds. Anything else
+  is RFC3339Nano. By default `end` is now and `start` is one hour before `end`.
+- `step` is float seconds or a Prometheus duration; Grafana sends `<n>ms`. The default is
+  `max(floor(range_s/250), 1)` seconds.
+- `direction` is `backward` (the default) or `forward`, compared case-insensitively.
+- `limit` defaults to 100. Grafana sends its max lines setting, 1000 by default. Metric queries
+  ignore it.
