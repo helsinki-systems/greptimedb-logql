@@ -59,7 +59,16 @@ pub(super) async fn query(
     range: TimeRange,
     step: Duration,
 ) -> Result<Vec<Pattern>, QueryError> {
-    let lines = logs::select(engine, schema, log, range, Direction::Backward, SAMPLE).await?;
+    let lines = logs::select(
+        engine,
+        schema,
+        log,
+        range,
+        Direction::Backward,
+        SAMPLE,
+        |_| true,
+    )
+    .await?;
     Ok(patterns(lines, step))
 }
 
