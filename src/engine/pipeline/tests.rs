@@ -1,9 +1,13 @@
 //! Pipeline tests. Expected values follow Loki's behaviour.
 
-use std::time::Duration;
-
 use super::*;
-use crate::engine::line::Labels;
+use crate::{
+    engine::line::Labels,
+    logql::{
+        ast::{Expr, SampleExpr},
+        parse, parse_log_expr,
+    },
+};
 
 fn line(text: &str) -> LogLine {
     LogLine {
@@ -19,19 +23,24 @@ fn with_stream(text: &str, stream: &[(&str, &str)]) -> LogLine {
     }
 }
 
-fn run(stages: &[Stage], line: &mut LogLine) -> bool {
-    Pipeline::new(stages).unwrap().process(line)
+/// Compiles the pipeline `stages` of a log query, e.g. `| json | x > 1`.
+fn pipeline(stages: &str) -> Result<Pipeline, CompileError> {
+    let query = format!("{{app=\"x\"}} {stages}");
+    Pipeline::new(&parse_log_expr(&query).unwrap().pipeline)
 }
 
-fn matcher(name: &str, op: MatchOp, value: &str) -> Matcher {
-    Matcher {
-        name: name.to_owned(),
-        op,
-        value: value.to_owned(),
-    }
+fn run(stages: &str, line: &mut LogLine) -> bool {
+    pipeline(stages).unwrap().process(line)
 }
 
-const ERR_LABELS: [&str; 2] = [ERROR, ERROR_DETAILS];
+/// The `| unwrap …` stage, with its post filters, of `stages`.
+fn parse_unwrap(stages: &str) -> Unwrap {
+    let query = format!("sum_over_time({{app=\"x\"}} {stages} [1m])");
+    let Ok(Expr::Sample(SampleExpr::Range(agg))) = parse(&query) else {
+        panic!("not a range aggregation: {query}");
+    };
+    agg.unwrap.unwrap()
+}
 
 type Pairs<'a> = &'a [(&'a str, &'a str)];
 
@@ -46,37 +55,27 @@ fn parsed(line: &LogLine) -> Labels {
 
 #[test]
 fn line_filters() {
-    use LineFilterOp::{Contains, Match, NotContains, NotMatch, NotPattern, Pattern};
-    let f = |op, values: &[&str]| Stage::LineFilter {
-        op,
-        values: values.iter().map(|v| (*v).to_owned()).collect(),
-    };
     let cases = [
-        (f(Contains, &["error"]), "an error here", true),
-        (f(Contains, &["warn", "error"]), "an error here", true),
-        (f(Contains, &[""]), "anything", true),
-        (f(NotContains, &["warn", "error"]), "an error here", false),
-        (f(NotContains, &["warn", "debug"]), "an error here", true),
-        (f(Match, &["err(or)?"]), "an error here", true),
-        (f(Match, &["^error"]), "an error here", false),
-        (f(NotMatch, &["^an", "x"]), "an error here", false),
-        (f(Pattern, &["<_> error <_>"]), "an error here", true),
-        (f(Pattern, &["a <_> b", "an <_>"]), "an error here", true),
-        (f(Pattern, &["a <_> b", "c <_>"]), "an error here", false),
-        (f(NotPattern, &["<_> error <_>"]), "an error here", false),
+        (r#"|= "error""#, true),
+        (r#"|= "warn" or "error""#, true),
+        (r#"|= """#, true),
+        (r#"!= "warn" or "error""#, false),
+        (r#"!= "warn" or "debug""#, true),
+        (r#"|~ "err(or)?""#, true),
+        (r#"|~ "^error""#, false),
+        (r#"!~ "^an" or "x""#, false),
+        (r#"|> "<_> error <_>""#, true),
+        (r#"|> "a <_> b" or "an <_>""#, true),
+        (r#"|> "a <_> b" or "c <_>""#, false),
+        (r#"!> "<_> error <_>""#, false),
     ];
-    for (stage, text, want) in cases {
-        assert_eq!(
-            run(std::slice::from_ref(&stage), &mut line(text)),
-            want,
-            "{stage:?}"
-        );
+    for (filter, want) in cases {
+        assert_eq!(run(filter, &mut line("an error here")), want, "{filter}");
     }
 }
 
 #[test]
 fn json_without_params() {
-    let json = || Stage::Parser(Parser::Json(Vec::new()));
     // Nested objects flatten with `_`; names a stream label or structured metadata holds get
     // `_extracted`.
     let mut l = with_stream(
@@ -84,7 +83,7 @@ fn json_without_params() {
         &[("svc", "x"), ("req_id", "y")],
     );
     l.metadata = labels(&[("env", "m")]);
-    assert!(run(&[json()], &mut l));
+    assert!(run("| json", &mut l));
     assert_eq!(
         l.parsed,
         labels(&[
@@ -98,7 +97,7 @@ fn json_without_params() {
     // Numbers as written, arrays and nulls skipped, names sanitized, the first duplicate wins.
     let mut l =
         line(r#"{"n":1.50,"b":false,"a":[1],"z":null,"k-1":"x","2x":"y","s":"\"q\"","n":2}"#);
-    run(&[json()], &mut l);
+    run("| json", &mut l);
     assert_eq!(
         l.parsed,
         labels(&[
@@ -113,12 +112,12 @@ fn json_without_params() {
     // An earlier parser's label is kept.
     let mut l = line(r#"{"level":"json"}"#);
     l.parsed = labels(&[("level", "first")]);
-    run(&[json()], &mut l);
+    run("| json", &mut l);
     assert_eq!(l.parsed, labels(&[("level", "first")]));
 
     for bad in ["not json", "", "[1]", r#"{"a":"#] {
         let mut l = line(bad);
-        assert!(run(&[json()], &mut l), "errors don't drop the line");
+        assert!(run("| json", &mut l), "errors don't drop the line");
         assert_eq!(parsed(&l), labels(&[(ERROR, "JSONParserErr")]), "{bad}");
         assert!(l.parsed.contains_key(ERROR_DETAILS));
         assert_eq!(l.line, bad);
@@ -128,75 +127,59 @@ fn json_without_params() {
 #[test]
 fn json_with_params() {
     let test_line = r#"{"svc":"web","key with space":"v1","clé ✓ 🚀":"v2","none":null,"flag":true,"env":"dev","req":{"id":"r1","route":{"name":"home", "tags": [7,8,9,"last"]}}}"#;
-    let cases: &[(&str, &str, Pairs<'_>)] = &[
-        ("svc", "svc", &[("svc", "web")]),
-        ("s", r#"["key with space"]"#, &[("s", "v1")]),
-        ("u", r#"["clé ✓ 🚀"]"#, &[("u", "v2")]),
-        ("id", "req.id", &[("id", "r1")]),
-        ("id", r#"req["id"]"#, &[("id", "r1")]),
-        ("id", r#"["req"]["id"]"#, &[("id", "r1")]),
-        ("id", r#"["req"].id"#, &[("id", "r1")]),
-        ("tag", "req.route.tags[0]", &[("tag", "7")]),
-        ("tag", "req.route.tags[3]", &[("tag", "last")]),
-        ("empty", r#"req[""]"#, &[("empty", "")]),
-        ("tags", "req.route.tags", &[("tags", r#"[7,8,9,"last"]"#)]),
+    let cases: &[(&str, Pairs<'_>)] = &[
+        (r#"svc="svc""#, &[("svc", "web")]),
+        (r#"s=`["key with space"]`"#, &[("s", "v1")]),
+        (r#"u=`["clé ✓ 🚀"]`"#, &[("u", "v2")]),
+        (r#"id="req.id""#, &[("id", "r1")]),
+        (r#"id=`req["id"]`"#, &[("id", "r1")]),
+        (r#"id=`["req"]["id"]`"#, &[("id", "r1")]),
+        (r#"id=`["req"].id`"#, &[("id", "r1")]),
+        (r#"tag="req.route.tags[0]""#, &[("tag", "7")]),
+        (r#"tag="req.route.tags[3]""#, &[("tag", "last")]),
+        (r#"empty=`req[""]`"#, &[("empty", "")]),
+        (r#"tags="req.route.tags""#, &[("tags", r#"[7,8,9,"last"]"#)]),
         (
-            "route",
-            "req.route",
+            r#"route="req.route""#,
             &[("route", r#"{"name":"home", "tags": [7,8,9,"last"]}"#)],
         ),
-        ("missing", "req.missing", &[("missing", "")]),
-        ("n", "none", &[("n", "")]),
-        ("f", "flag", &[("f", "true")]),
+        (r#"missing="req.missing""#, &[("missing", "")]),
+        (r#"n="none""#, &[("n", "")]),
+        (r#"f="flag""#, &[("f", "true")]),
     ];
-    for (label, path, want) in cases {
+    for (params, want) in cases {
         let mut l = line(test_line);
-        run(
-            &[Stage::Parser(Parser::Json(labels::<Vec<_>>(&[(
-                label, path,
-            )])))],
-            &mut l,
-        );
-        assert_eq!(l.parsed, labels(want), "{path}");
+        run(&format!("| json {params}"), &mut l);
+        assert_eq!(l.parsed, labels(want), "{params}");
     }
 
     // A stream label keeps its name.
-    let stage = Stage::Parser(Parser::Json(labels::<Vec<_>>(&[("id", "req.id")])));
     let mut l = with_stream(test_line, &[("id", "x")]);
-    run(std::slice::from_ref(&stage), &mut l);
+    run(r#"| json id="req.id""#, &mut l);
     assert_eq!(l.parsed, labels(&[("id_extracted", "r1")]));
 
     // Invalid JSON gives only the error, no empty labels.
     let mut l = line("not { json");
-    run(std::slice::from_ref(&stage), &mut l);
+    run(r#"| json id="req.id""#, &mut l);
     assert_eq!(l.parsed, labels(&[(ERROR, "JSONParserErr")]));
 
     // The first of duplicate fields wins.
     let mut l = line(r#"{"svc":"first","svc":"second"}"#);
-    run(
-        &[Stage::Parser(Parser::Json(labels::<Vec<_>>(&[(
-            "svc", "svc",
-        )])))],
-        &mut l,
-    );
+    run(r#"| json svc="svc""#, &mut l);
     assert_eq!(l.parsed, labels(&[("svc", "first")]));
 }
 
 #[test]
 fn logfmt() {
-    let logfmt = |strict, keep_empty, p: &[(&str, &str)]| {
-        Stage::Parser(Parser::Logfmt {
-            strict,
-            keep_empty,
-            params: labels(p),
-        })
-    };
     // With stream label foo=bar where it matters.
-    let cases: &[(&str, &[(&str, &str)])] = &[
+    let cases: &[(&str, Pairs<'_>)] = &[
         ("k====v=w", &[]),
         ("a=x b=\u{fffd}y", &[("a", "x"), ("b", " y")]),
         ("flag k=v", &[("k", "v")]),
-        (r#"msg="line1\nline2\tend""#, &[("msg", "line1\nline2\tend")]),
+        (
+            r#"msg="line1\nline2\tend""#,
+            &[("msg", "line1\nline2\tend")],
+        ),
         (r#"msg="a b\\c d""#, &[("msg", r"a b\c d")]),
         (r#"msg="first value" msg=2s"#, &[("msg", "first value")]),
         (
@@ -210,13 +193,13 @@ fn logfmt() {
     ];
     for (text, want) in cases {
         let mut l = with_stream(text, &[("foo", "bar")]);
-        run(&[logfmt(false, false, &[])], &mut l);
+        run("| logfmt", &mut l);
         assert_eq!(l.parsed, labels(want), "{text}");
     }
 
     // --strict stops at the first error and reports it.
     let mut l = line("a=1 key====v=w b=2");
-    run(&[logfmt(true, false, &[])], &mut l);
+    run("| logfmt --strict", &mut l);
     assert_eq!(
         l.parsed,
         labels(&[
@@ -230,19 +213,12 @@ fn logfmt() {
     );
 
     let mut l = line("a= b");
-    run(&[logfmt(false, true, &[])], &mut l);
+    run("| logfmt --keep-empty", &mut l);
     assert_eq!(l.parsed, labels(&[("a", ""), ("b", "")]));
 
     // Params: only the requested keys, renamed, and empty when missing.
     let mut l = with_stream("level=info msg=hi took=5ms", &[("msg", "x")]);
-    run(
-        &[logfmt(
-            false,
-            false,
-            &[("lvl", "level"), ("msg", "msg"), ("gone", "nope")],
-        )],
-        &mut l,
-    );
+    run(r#"| logfmt lvl="level", msg, gone="nope""#, &mut l);
     assert_eq!(
         l.parsed,
         labels(&[("lvl", "info"), ("msg_extracted", "hi"), ("gone", "")])
@@ -251,7 +227,6 @@ fn logfmt() {
 
 #[test]
 fn regexp_and_pattern() {
-    let re = |r: &str| Stage::Parser(Parser::Regexp(r.to_owned()));
     let cases: &[(&str, &str, Pairs<'_>, Pairs<'_>)] = &[
         ("(?P<w>one|two)x", "three", &[], &[]),
         (
@@ -276,7 +251,7 @@ fn regexp_and_pattern() {
     ];
     for (pattern, text, stream, want) in cases {
         let mut l = with_stream(text, stream);
-        run(&[re(pattern)], &mut l);
+        run(&format!("| regexp `{pattern}`"), &mut l);
         assert_eq!(l.parsed, labels(want), "{pattern}");
     }
 
@@ -285,9 +260,7 @@ fn regexp_and_pattern() {
         &[("verb", "x")],
     );
     run(
-        &[Stage::Parser(Parser::Pattern(
-            r#"<_> msg="<verb> <route> (<code>) <took>""#.to_owned(),
-        ))],
+        r#"| pattern `<_> msg="<verb> <route> (<code>) <took>"`"#,
         &mut l,
     );
     assert_eq!(
@@ -327,7 +300,7 @@ fn unpack() {
     ];
     for (text, want, want_line) in cases {
         let mut l = with_stream(text, &[("app", "bar")]);
-        run(&[Stage::Parser(Parser::Unpack)], &mut l);
+        run("| unpack", &mut l);
         assert_eq!(
             (&l.parsed, l.line.as_str()),
             (&labels(want), *want_line),
@@ -338,22 +311,6 @@ fn unpack() {
 
 #[test]
 fn numeric_label_filters() {
-    use CmpOp::{Eq, Ge, Gt, Lt, Neq};
-    let num = |name: &str, op, value| LabelFilter::Number {
-        name: name.to_owned(),
-        op,
-        value,
-    };
-    let dur = |op, secs| LabelFilter::Duration {
-        name: "took".to_owned(),
-        op,
-        value: Duration::from_secs_f64(secs),
-    };
-    let bytes = |op, value| LabelFilter::Bytes {
-        name: "size".to_owned(),
-        op,
-        value,
-    };
     let parsed_labels: Labels = labels(&[
         ("status", "502"),
         ("took", "1.5s"),
@@ -362,54 +319,28 @@ fn numeric_label_filters() {
     ]);
     // (filter, passes, error)
     let cases = [
-        (num("status", Ge, 500.0), true, None),
-        (num("status", Lt, 500.0), false, None),
-        (num("status", Neq, 502.0), false, None),
-        (num("missing", Eq, 0.0), false, None),
-        (dur(Gt, 1.0), true, None),
-        (dur(Eq, 1.5), true, None),
-        (dur(Lt, 1.5), false, None),
-        (bytes(Gt, 1999), true, None),
-        (bytes(Eq, 2048), false, None),
+        ("status >= 500", true, None),
+        ("status < 500", false, None),
+        ("status != 502", false, None),
+        ("missing == 0", false, None),
+        ("took > 1s", true, None),
+        ("took == 1.5s", true, None),
+        ("took < 1.5s", false, None),
+        ("size > 1999B", true, None),
+        ("size == 2KiB", false, None),
         // Loki: a value that doesn't convert sets the error and the line passes.
-        (num("bad", Gt, 1.0), true, Some("LabelFilterErr")),
-        (
-            LabelFilter::Duration {
-                name: "status".to_owned(),
-                op: Gt,
-                value: Duration::ZERO,
-            },
-            true,
-            Some("LabelFilterErr"),
-        ),
-        (
-            LabelFilter::And(
-                Box::new(num("status", Lt, 500.0)),
-                Box::new(num("bad", Gt, 1.0)),
-            ),
-            false,
-            Some("LabelFilterErr"),
-        ),
-        (
-            LabelFilter::Or(
-                Box::new(num("status", Ge, 500.0)),
-                Box::new(num("bad", Gt, 1.0)),
-            ),
-            true,
-            None,
-        ),
+        ("bad > 1", true, Some("LabelFilterErr")),
+        ("status > 0s", true, Some("LabelFilterErr")),
+        ("status < 500 and bad > 1", false, Some("LabelFilterErr")),
+        ("status >= 500 or bad > 1", true, None),
     ];
     for (filter, pass, err) in cases {
         let mut l = LogLine {
             parsed: parsed_labels.clone(),
             ..line("x")
         };
-        assert_eq!(
-            run(&[Stage::LabelFilter(filter.clone())], &mut l),
-            pass,
-            "{filter:?}"
-        );
-        assert_eq!(l.parsed.get(ERROR).map(String::as_str), err, "{filter:?}");
+        assert_eq!(run(&format!("| {filter}"), &mut l), pass, "{filter}");
+        assert_eq!(l.parsed.get(ERROR).map(String::as_str), err, "{filter}");
     }
 
     // A later `__error__=""` drops the errored line; the first error is kept.
@@ -417,11 +348,7 @@ fn numeric_label_filters() {
         parsed: labels(&[("bad", "abc"), (ERROR, "JSONParserErr")]),
         ..line("x")
     };
-    let stages = [
-        Stage::LabelFilter(num("bad", Gt, 1.0)),
-        Stage::LabelFilter(LabelFilter::Matcher(matcher(ERROR, MatchOp::Eq, ""))),
-    ];
-    assert!(!run(&stages, &mut l));
+    assert!(!run(r#"| bad > 1 | __error__="""#, &mut l));
     assert_eq!(
         l.parsed.get(ERROR).map(String::as_str),
         Some("JSONParserErr")
@@ -437,25 +364,18 @@ fn string_label_filters() {
         ..line("x")
     };
     let cases = [
-        (matcher("level", MatchOp::Eq, "error"), true),
-        (matcher("app", MatchOp::Re, "ap"), false),
-        (matcher("app", MatchOp::Re, "ap.|web"), true),
-        (matcher("app", MatchOp::Nre, "web"), true),
+        (r#"level="error""#, true),
+        (r#"app=~"ap""#, false),
+        (r#"app=~"ap.|web""#, true),
+        (r#"app!~"web""#, true),
         // `.` matches newlines, like in Loki and the SQL pushdown
-        (matcher("msg", MatchOp::Re, "a.b"), true),
-        (matcher("missing", MatchOp::Eq, ""), true),
-        (matcher("missing", MatchOp::Neq, ""), false),
-        (matcher(ERROR, MatchOp::Eq, ""), true),
+        (r#"msg=~"a.b""#, true),
+        (r#"missing="""#, true),
+        (r#"missing!="""#, false),
+        (r#"__error__="""#, true),
     ];
-    for (m, want) in cases {
-        assert_eq!(
-            run(
-                &[Stage::LabelFilter(LabelFilter::Matcher(m.clone()))],
-                &mut l
-            ),
-            want,
-            "{m:?}"
-        );
+    for (filter, want) in cases {
+        assert_eq!(run(&format!("| {filter}"), &mut l), want, "{filter}");
     }
 }
 
@@ -467,16 +387,14 @@ fn line_format() {
         ..line("orig")
     };
     assert!(run(
-        &[Stage::LineFormat(
-            "{{.user}} {{ __line__ }} {{ __timestamp__ | date \"2006-01-02\" }}".to_owned()
-        )],
+        r#"| line_format `{{.user}} {{ __line__ }} {{ __timestamp__ | date "2006-01-02" }}`"#,
         &mut l
     ));
     assert_eq!(l.line, "ann orig 2026-12-09");
 
     // A failing template keeps the line and sets the error.
     let mut l = line("orig");
-    run(&[Stage::LineFormat("{{ div 1 0 }}".to_owned())], &mut l);
+    run("| line_format `{{ div 1 0 }}`", &mut l);
     assert_eq!(
         (l.line.as_str(), l.parsed.get(ERROR).map(String::as_str)),
         ("orig", Some("TemplateFormatErr"))
@@ -485,22 +403,14 @@ fn line_format() {
 
 #[test]
 fn label_format() {
-    let rename = |dst: &str, src: &str| LabelFormatOp::Rename {
-        dst: dst.to_owned(),
-        src: src.to_owned(),
-    };
-    let tmpl = |dst: &str, t: &str| LabelFormatOp::Template {
-        dst: dst.to_owned(),
-        template: t.to_owned(),
-    };
     // Starting labels: app=api (stream), level=warn (metadata), user=ann, role=admin (parsed).
-    let cases: Vec<(Vec<LabelFormatOp>, Pairs<'_>)> = vec![
+    let cases: &[(&str, Pairs<'_>)] = &[
         (
-            vec![rename("role", "user")],
+            "role=user",
             &[("app", "api"), ("level", "warn"), ("role", "ann")],
         ),
         (
-            vec![tmpl("user", "{{.user}} as {{.role}}")],
+            "user=`{{.user}} as {{.role}}`",
             &[
                 ("app", "api"),
                 ("level", "warn"),
@@ -509,7 +419,7 @@ fn label_format() {
             ],
         ),
         (
-            vec![tmpl("who", "{{.user}} as {{.role}}"), rename("role", "user")],
+            "who=`{{.user}} as {{.role}}`, role=user",
             &[
                 ("app", "api"),
                 ("level", "warn"),
@@ -519,7 +429,7 @@ fn label_format() {
         ),
         // Templates see the labels from before the stage's first template.
         (
-            vec![tmpl("role", "x"), tmpl("who", "{{.role}}")],
+            "role=`x`, who=`{{.role}}`",
             &[
                 ("app", "api"),
                 ("level", "warn"),
@@ -529,10 +439,7 @@ fn label_format() {
             ],
         ),
         (
-            vec![tmpl(
-                "who",
-                r#"{{.user | default "-" }} and {{.nope | default "-"}}"#,
-            )],
+            r#"who=`{{.user | default "-" }} and {{.nope | default "-"}}`"#,
             &[
                 ("app", "api"),
                 ("level", "warn"),
@@ -542,7 +449,7 @@ fn label_format() {
             ],
         ),
         (
-            vec![rename("svc", "app"), rename("lvl", "level")],
+            "svc=app, lvl=level",
             &[
                 ("user", "ann"),
                 ("role", "admin"),
@@ -558,26 +465,21 @@ fn label_format() {
             parsed: labels(&[("user", "ann"), ("role", "admin")]),
             ..line("x")
         };
-        run(&[Stage::LabelFormat(ops.clone())], &mut l);
-        assert_eq!(l.all_labels(), labels(want), "{ops:?}");
+        run(&format!("| label_format {ops}"), &mut l);
+        assert_eq!(l.all_labels(), labels(want), "{ops}");
     }
 
     for bad in [
-        vec![rename("a", "b"), tmpl("a", "x")],
-        vec![tmpl(ERROR, "x")],
-        vec![tmpl("a", "{{ range . }}{{ end }}")],
+        r#"a=b, a="x""#,
+        r#"__error__="x""#,
+        "a=`{{ range . }}{{ end }}`",
     ] {
-        assert!(
-            Pipeline::new(&[Stage::LabelFormat(bad.clone())]).is_err(),
-            "{bad:?}"
-        );
+        assert!(pipeline(&format!("| label_format {bad}")).is_err(), "{bad}");
     }
 }
 
 #[test]
 fn drop_and_keep() {
-    let name = |n: &str| LabelSelector::Name(n.to_owned());
-    let sel = |n: &str, v: &str| LabelSelector::Matcher(matcher(n, MatchOp::Eq, v));
     let fresh = || LogLine {
         stream: labels(&[("app", "api"), ("env", "prod")]),
         metadata: labels(&[("trace", "t1")]),
@@ -589,63 +491,53 @@ fn drop_and_keep() {
         ]),
         ..line("x")
     };
-    let cases: Vec<(Stage, Vec<&str>)> = vec![
+    let cases: &[(&str, &[&str])] = &[
         (
-            Stage::Drop(vec![name("env"), name("trace"), name("msg")]),
-            vec!["app", "level", ERROR, ERROR_DETAILS],
+            "| drop env, trace, msg",
+            &["app", "level", ERROR, ERROR_DETAILS],
         ),
         (
-            Stage::Drop(vec![sel("level", "info"), sel("app", "api")]),
-            vec!["env", "trace", "level", "msg", ERROR, ERROR_DETAILS],
+            r#"| drop level="info", app="api""#,
+            &["env", "trace", "level", "msg", ERROR, ERROR_DETAILS],
         ),
         (
-            Stage::Drop(vec![name(ERROR)]),
-            vec!["app", "env", "trace", "level", "msg", ERROR_DETAILS],
+            "| drop __error__",
+            &["app", "env", "trace", "level", "msg", ERROR_DETAILS],
         ),
         (
-            Stage::Keep(vec![name("app"), name("trace"), sel("level", "info")]),
-            vec!["app", "trace", ERROR, ERROR_DETAILS],
+            r#"| keep app, trace, level="info""#,
+            &["app", "trace", ERROR, ERROR_DETAILS],
         ),
-        (
-            Stage::Keep(vec![sel("level", "debug")]),
-            vec!["level", ERROR, ERROR_DETAILS],
-        ),
+        (r#"| keep level="debug""#, &["level", ERROR, ERROR_DETAILS]),
     ];
     for (stage, want) in cases {
         let mut l = fresh();
-        run(std::slice::from_ref(&stage), &mut l);
+        run(stage, &mut l);
         let mut got: Vec<_> = l.all_labels().into_keys().collect();
         let mut want: Vec<_> = want.iter().map(|s| (*s).to_owned()).collect();
         got.sort();
         want.sort();
-        assert_eq!(got, want, "{stage:?}");
+        assert_eq!(got, want, "{stage}");
     }
 
     // Drilldown's `| drop __error__, __error_details__` lets errored lines pass `__error__=""`.
     let mut l = line("not json");
-    let stages = [
-        Stage::Parser(Parser::Json(Vec::new())),
-        Stage::Drop(ERR_LABELS.iter().map(|n| name(n)).collect()),
-        Stage::LabelFilter(LabelFilter::Matcher(matcher(ERROR, MatchOp::Eq, ""))),
-    ];
-    assert!(run(&stages, &mut l));
+    assert!(run(
+        r#"| json | drop __error__, __error_details__ | __error__="""#,
+        &mut l
+    ));
     assert!(l.parsed.is_empty());
 }
 
 #[test]
 fn decolorize() {
     let mut l = line("\u{1b}[31mred\u{1b}[0m plain \u{1b}[1;32mbold\u{1b}[m");
-    run(&[Stage::Decolorize], &mut l);
+    run("| decolorize", &mut l);
     assert_eq!(l.line, "red plain bold");
 }
 
 #[test]
 fn unwrap() {
-    let unwrap = |label: &str, conversion, post_filters| Unwrap {
-        label: label.to_owned(),
-        conversion,
-        post_filters,
-    };
     let l = LogLine {
         parsed: labels(&[
             ("n", "1.5"),
@@ -657,68 +549,47 @@ fn unwrap() {
         ..line("x")
     };
     let cases = [
-        (unwrap("n", UnwrapConversion::None, vec![]), Some(Ok(1.5))),
-        (
-            unwrap("took", UnwrapConversion::Duration, vec![]),
-            Some(Ok(0.25)),
-        ),
-        (
-            unwrap("size", UnwrapConversion::Bytes, vec![]),
-            Some(Ok(1536.0)),
-        ),
-        (unwrap("empty", UnwrapConversion::None, vec![]), None),
-        (unwrap("missing", UnwrapConversion::None, vec![]), None),
+        ("| unwrap n", Some(Ok(1.5))),
+        ("| unwrap duration(took)", Some(Ok(0.25))),
+        ("| unwrap bytes(size)", Some(Ok(1536.0))),
+        ("| unwrap empty", None),
+        ("| unwrap missing", None),
     ];
-    for (u, want) in cases {
-        assert_eq!(unwrap_value(&l, &u), want, "{u:?}");
+    for (stage, want) in cases {
+        assert_eq!(unwrap_value(&l, &parse_unwrap(stage)), want, "{stage}");
     }
     assert!(matches!(
-        unwrap_value(&l, &unwrap("bad", UnwrapConversion::None, vec![])),
+        unwrap_value(&l, &parse_unwrap("| unwrap bad")),
         Some(Err(_))
     ));
 
     // A conversion error becomes 0 with an error that `__error__=""` drops.
-    let drop_errors = vec![LabelFilter::Matcher(matcher(ERROR, MatchOp::Eq, ""))];
-    let u = Unwrapper::new(&unwrap("bad", UnwrapConversion::None, drop_errors.clone())).unwrap();
+    let unwrapper = |stages| Unwrapper::new(&parse_unwrap(stages)).unwrap();
+    let u = unwrapper(r#"| unwrap bad | __error__="""#);
     assert_eq!(u.process(&mut l.clone()), None);
-    let u = Unwrapper::new(&unwrap("bad", UnwrapConversion::None, vec![])).unwrap();
     let mut errored = l.clone();
-    assert_eq!(u.process(&mut errored), Some(0.0));
+    assert_eq!(unwrapper("| unwrap bad").process(&mut errored), Some(0.0));
     assert_eq!(
         errored.parsed.get(ERROR).map(String::as_str),
         Some("SampleExtractionErr")
     );
-    let u = Unwrapper::new(&unwrap("n", UnwrapConversion::None, drop_errors)).unwrap();
+    let u = unwrapper(r#"| unwrap n | __error__="""#);
     assert_eq!(u.process(&mut l.clone()), Some(1.5));
 }
 
 #[test]
 fn compile_errors() {
-    let bad = [
-        Stage::LineFilter {
-            op: LineFilterOp::Match,
-            values: vec!["(".to_owned()],
-        },
-        Stage::LineFilter {
-            op: LineFilterOp::Pattern,
-            values: vec!["<a> x".to_owned()],
-        },
-        Stage::Parser(Parser::Regexp("(a)(b)".to_owned())),
-        Stage::Parser(Parser::Regexp("(?P<a".to_owned())),
-        Stage::Parser(Parser::Pattern("<_> foo".to_owned())),
-        Stage::Parser(Parser::Json(labels::<Vec<_>>(&[("a", "b-c")]))),
-        Stage::LabelFilter(LabelFilter::Matcher(matcher("a", MatchOp::Re, "["))),
-        Stage::LineFormat("{{ with .a }}x{{ end }}".to_owned()),
-        Stage::Drop(vec![LabelSelector::Matcher(matcher(
-            "a",
-            MatchOp::Nre,
-            "(",
-        ))]),
-    ];
-    for stage in bad {
-        assert!(
-            Pipeline::new(std::slice::from_ref(&stage)).is_err(),
-            "{stage:?}"
-        );
+    for bad in [
+        r#"|~ "(""#,
+        r#"|> "<a> x""#,
+        r#"| regexp "(a)(b)""#,
+        r#"| regexp "(?P<a""#,
+        r#"| pattern "<_> foo""#,
+        r#"| json a="b-c""#,
+        r#"| a=~"[""#,
+        "| line_format `{{ with .a }}x{{ end }}`",
+        r#"| drop a!~"(""#,
+    ] {
+        assert!(pipeline(bad).is_err(), "{bad}");
     }
 }
