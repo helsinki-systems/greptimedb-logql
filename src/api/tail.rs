@@ -32,7 +32,7 @@ use super::{
     response,
 };
 use crate::{
-    engine::{Direction, Engine, Entry, TimeRange, line::LogLine},
+    engine::{Direction, Engine, Entry, Prepared, TimeRange, line::LogLine},
     logql::ast::LogExpr,
 };
 
@@ -141,6 +141,7 @@ impl Tail<'_> {
     /// Sends the newest `limit` lines since `start`, then polls for new ones until the client
     /// leaves. `Err` is the reason to close the socket with.
     async fn run(&self, socket: &mut WebSocket) -> Result<(), String> {
+        let query = Prepared::new(self.log).map_err(|e| e.to_string())?;
         let mut window = Window::new(self.start_ns);
         let to_ns = now_ns().saturating_sub(self.delay_ns);
         let range = TimeRange {
@@ -149,7 +150,7 @@ impl Tail<'_> {
         };
         let mut history = self
             .engine
-            .lines(self.log, range, Direction::Backward, self.limit, |l| {
+            .lines(&query, range, Direction::Backward, self.limit, |l| {
                 window.is_new(l)
             })
             .await
@@ -178,7 +179,7 @@ impl Tail<'_> {
                     let range = window.range(now_ns().saturating_sub(self.delay_ns));
                     let lines = self
                         .engine
-                        .lines(self.log, range, Direction::Forward, max_entries, |l| {
+                        .lines(&query, range, Direction::Forward, max_entries, |l| {
                             window.is_new(l)
                         })
                         .await

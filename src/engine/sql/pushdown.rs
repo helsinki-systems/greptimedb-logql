@@ -3,25 +3,23 @@
 use regex::Regex;
 
 use crate::{
-    engine::{level, matcher::LabelMatcher},
+    engine::{level, logs::Prepared, matcher::LabelMatcher, pipeline::Filter},
     greptime::Schema,
-    logql::ast::{
-        LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, LogExpr, MatchOp, Matcher, Stage,
-    },
+    logql::ast::{LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Stage},
 };
 
 use super::{detected_level, metadata_value, quote_ident, quote_str};
 
 /// A log expression split into SQL conditions and the stages left for the Rust pipeline.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pushdown {
     /// SQL boolean expressions, all of which must hold. Empty means "all lines".
     pub conditions: Vec<String>,
-    /// Stages SQL can't evaluate, in their original order.
-    pub remaining: Vec<Stage>,
+    /// Indices of the stages SQL can't evaluate, in order.
+    pub remaining: Vec<usize>,
 }
 
-/// Splits `log` into SQL conditions and remaining stages.
+/// Splits `query` into SQL conditions and remaining stages.
 ///
 /// - Stream matchers become conditions; matchers on labels that aren't columns compare
 ///   against `""` (Loki: missing label == empty) and fold to TRUE (dropped) or `FALSE`.
@@ -36,23 +34,28 @@ pub struct Pushdown {
 ///
 /// Pushing filters ahead of other stages is safe: filters commute with stages that don't
 /// change what they look at.
-pub fn pushdown(schema: &Schema, log: &LogExpr) -> Result<Pushdown, regex::Error> {
-    let mut conditions = matchers(schema, &log.selector)?;
-    let mut remaining: Vec<Stage> = Vec::new();
+#[must_use]
+pub fn pushdown(schema: &Schema, query: &Prepared<'_>) -> Pushdown {
+    let stages = &query.log.pipeline;
+    let mut conditions = matchers(schema, &query.selector);
+    let mut remaining: Vec<usize> = Vec::new();
     let mut line_changed = false;
-    for (i, stage) in log.pipeline.iter().enumerate() {
-        let before = &log.pipeline[..i];
+    for (i, stage) in stages.iter().enumerate() {
+        let before = &stages[..i];
         let cond = match stage {
-            Stage::LineFilter { op, values } if !line_changed => line_filter(schema, *op, values)?,
+            Stage::LineFilter { op, values } if !line_changed => line_filter(schema, *op, values),
             Stage::LabelFilter(filter) if !touched(before, filter) => {
                 let parsed = before.iter().any(|s| matches!(s, Stage::Parser(_)));
-                label_filter(schema, filter, parsed)?
+                query
+                    .pipeline
+                    .label_filter(i)
+                    .and_then(|f| label_filter(schema, f, parsed))
             }
             Stage::Drop(selectors)
                 if selectors.iter().all(is_error_label)
                     && remaining
                         .iter()
-                        .all(|s| matches!(s, Stage::LineFilter { .. })) =>
+                        .all(|&j| matches!(stages[j], Stage::LineFilter { .. })) =>
             {
                 Some(Cond::True)
             }
@@ -60,37 +63,30 @@ pub fn pushdown(schema: &Schema, log: &LogExpr) -> Result<Pushdown, regex::Error
         };
         line_changed |= matches!(stage, Stage::LineFormat(_) | Stage::Decolorize);
         match cond {
-            Some(Cond::True) => {}
-            Some(Cond::False) => conditions.push("FALSE".to_owned()),
-            Some(Cond::Sql(sql)) => conditions.push(sql),
-            None => remaining.push(stage.clone()),
+            Some(cond) => cond.push_to(&mut conditions),
+            None => remaining.push(i),
         }
     }
-    Ok(Pushdown {
+    Pushdown {
         conditions,
         remaining,
-    })
+    }
 }
 
-/// Conditions for a stream selector, e.g. the `query`/`match[]` of metadata endpoints.
-pub fn matchers(schema: &Schema, selector: &[Matcher]) -> Result<Vec<String>, regex::Error> {
+/// Conditions for a compiled stream selector, e.g. the `query`/`match[]` of metadata
+/// endpoints.
+#[must_use]
+pub fn matchers(schema: &Schema, selector: &[LabelMatcher]) -> Vec<String> {
     let mut conditions = Vec::new();
     for m in selector {
-        let m = LabelMatcher::new(m)?;
         let cond = if schema.is_label(&m.name) {
-            column_matcher(&quote_ident(&m.name), true, &m)
-        } else if m.matches("") {
-            Cond::True
+            column_matcher(&quote_ident(&m.name), true, m)
         } else {
-            Cond::False
+            Cond::known(m.matches(""))
         };
-        match cond {
-            Cond::True => {}
-            Cond::False => conditions.push("FALSE".to_owned()),
-            Cond::Sql(sql) => conditions.push(sql),
-        }
+        cond.push_to(&mut conditions);
     }
-    Ok(conditions)
+    conditions
 }
 
 /// A condition, folded where it is known at plan time.
@@ -102,6 +98,19 @@ enum Cond {
 }
 
 impl Cond {
+    fn known(holds: bool) -> Self {
+        if holds { Self::True } else { Self::False }
+    }
+
+    /// Adds the condition to `conditions`; TRUE adds nothing.
+    fn push_to(self, conditions: &mut Vec<String>) {
+        match self {
+            Self::True => {}
+            Self::False => conditions.push("FALSE".to_owned()),
+            Self::Sql(sql) => conditions.push(sql),
+        }
+    }
+
     fn and(self, other: Self) -> Self {
         match (self, other) {
             (Self::False, _) | (_, Self::False) => Self::False,
@@ -149,17 +158,8 @@ fn column_matcher(expr: &str, nullable: bool, m: &LabelMatcher) -> Cond {
     })
 }
 
-fn line_filter(
-    schema: &Schema,
-    op: LineFilterOp,
-    values: &[String],
-) -> Result<Option<Cond>, regex::Error> {
+fn line_filter(schema: &Schema, op: LineFilterOp, values: &[String]) -> Option<Cond> {
     let line = quote_ident(&schema.line_column);
-    if matches!(op, LineFilterOp::Match | LineFilterOp::NotMatch) {
-        for re in values {
-            Regex::new(re)?;
-        }
-    }
     let each = |op: &str, sep: &str| {
         let parts: Vec<_> = values
             .iter()
@@ -175,46 +175,38 @@ fn line_filter(
         LineFilterOp::NotContains => format!("NOT ({})", each("contains", " OR ")),
         LineFilterOp::Match => each("~", " OR "),
         LineFilterOp::NotMatch => each("!~", " AND "),
-        LineFilterOp::Pattern | LineFilterOp::NotPattern => return Ok(None),
+        LineFilterOp::Pattern | LineFilterOp::NotPattern => return None,
     };
-    Ok(Some(if values.is_empty() {
+    Some(if values.is_empty() {
         Cond::True
     } else {
         Cond::Sql(sql)
-    }))
+    })
 }
 
 /// `None` if the filter needs something SQL doesn't have (numbers, parsed labels, errors).
 /// `parsed`: a parser ran before the filter, so labels may come from the line.
-fn label_filter(
-    schema: &Schema,
-    filter: &LabelFilter,
-    parsed: bool,
-) -> Result<Option<Cond>, regex::Error> {
-    let both = |a, b| -> Result<_, regex::Error> {
-        Ok(label_filter(schema, a, parsed)?.zip(label_filter(schema, b, parsed)?))
-    };
-    Ok(match filter {
-        LabelFilter::And(a, b) => both(a, b)?.map(|(a, b)| a.and(b)),
-        LabelFilter::Or(a, b) => both(a, b)?.map(|(a, b)| a.or(b)),
-        LabelFilter::Matcher(m) if !parsed && schema.is_label(&m.name) => Some(column_matcher(
-            &quote_ident(&m.name),
-            true,
-            &LabelMatcher::new(m)?,
-        )),
-        LabelFilter::Matcher(m) if m.name == level::LABEL => Some(column_matcher(
+fn label_filter(schema: &Schema, filter: &Filter, parsed: bool) -> Option<Cond> {
+    match filter {
+        Filter::And(a, b) => {
+            Some(label_filter(schema, a, parsed)?.and(label_filter(schema, b, parsed)?))
+        }
+        Filter::Or(a, b) => {
+            Some(label_filter(schema, a, parsed)?.or(label_filter(schema, b, parsed)?))
+        }
+        Filter::Str(m) if !parsed && schema.is_label(&m.name) => {
+            Some(column_matcher(&quote_ident(&m.name), true, m))
+        }
+        Filter::Str(m) if m.name == level::LABEL => Some(column_matcher(
             &format!("({})", detected_level(schema)),
             false,
-            &LabelMatcher::new(m)?,
+            m,
         )),
-        LabelFilter::Matcher(m) if !parsed && !m.name.starts_with("__") => {
-            match metadata_value(schema, &m.name) {
-                Some(value) => Some(column_matcher(&value, true, &LabelMatcher::new(m)?)),
-                None => None,
-            }
+        Filter::Str(m) if !parsed && !m.name.starts_with("__") => {
+            metadata_value(schema, &m.name).map(|value| column_matcher(&value, true, m))
         }
         _ => None,
-    })
+    }
 }
 
 /// A bare `__error__` or `__error_details__` in `drop`.
@@ -267,7 +259,15 @@ fn touches(stage: &Stage, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{greptime::TimeUnit, logql::ast::Parser};
+    use crate::{
+        engine::matcher,
+        greptime::TimeUnit,
+        logql::ast::{LogExpr, Matcher, Parser},
+    };
+
+    fn push(schema: &Schema, log: &LogExpr) -> Pushdown {
+        pushdown(schema, &Prepared::new(log).unwrap())
+    }
 
     fn schema() -> Schema {
         Schema {
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn selector_matchers() {
         let s = schema();
-        let conds = |sel: &[Matcher]| matchers(&s, sel).unwrap();
+        let conds = |sel: &[Matcher]| matchers(&s, &matcher::compile(sel).unwrap());
         assert_eq!(conds(&[]), Vec::<String>::new());
         assert_eq!(conds(&[m("job", MatchOp::Eq, "a")]), [r#""job" = 'a'"#]);
         assert_eq!(conds(&[m("job", MatchOp::Neq, "")]), [r#""job" <> ''"#]);
@@ -324,7 +324,6 @@ mod tests {
         // Not a column: compared against "".
         assert_eq!(conds(&[m("pod", MatchOp::Eq, "")]), Vec::<String>::new());
         assert_eq!(conds(&[m("pod", MatchOp::Re, ".+")]), ["FALSE"]);
-        assert!(matchers(&s, &[m("job", MatchOp::Re, "(")]).is_err());
     }
 
     #[test]
@@ -353,7 +352,7 @@ mod tests {
                 contains("z"),
             ],
         };
-        let p = pushdown(&s, &log).unwrap();
+        let p = push(&s, &log);
         assert_eq!(
             p.conditions[..2],
             [
@@ -364,10 +363,7 @@ mod tests {
         assert!(p.conditions[2].ends_with(" <> ''"));
         assert_eq!(p.conditions[3], r#""line" !~ '(\d)'"#);
         // `level` after `json` may come from the line.
-        assert_eq!(
-            p.remaining,
-            [1, 2, 3, 5, 7, 8].map(|i| log.pipeline[i].clone())
-        );
+        assert_eq!(p.remaining, [1, 2, 3, 5, 7, 8]);
     }
 
     #[test]
@@ -378,7 +374,7 @@ mod tests {
                 selector: vec![],
                 pipeline: vec![before, filter("job", MatchOp::Eq, "a")],
             };
-            pushdown(&s, &log).unwrap().conditions.is_empty()
+            push(&s, &log).conditions.is_empty()
         };
         let rename = LabelFormatOp::Rename {
             dst: "x".into(),
@@ -428,7 +424,7 @@ mod tests {
                 drop_errors(),
             ],
         };
-        let p = pushdown(&s, &log).unwrap();
+        let p = push(&s, &log);
         assert_eq!(
             p.conditions,
             [
@@ -437,9 +433,9 @@ mod tests {
             ]
         );
         // After a parser the label may come from the line; the parser may also set errors.
-        assert_eq!(p.remaining, log.pipeline[3..].to_vec());
+        assert_eq!(p.remaining, [3, 4, 5, 6]);
         // Without a metadata column such filters stay in Rust.
-        assert_eq!(pushdown(&schema(), &log).unwrap().remaining.len(), 6);
+        assert_eq!(push(&schema(), &log).remaining.len(), 6);
     }
 
     #[test]
@@ -457,8 +453,8 @@ mod tests {
             selector: vec![],
             pipeline: vec![Stage::LabelFilter(f)],
         };
-        let p = pushdown(&s, &log).unwrap();
+        let p = push(&s, &log);
         assert_eq!(p.conditions, Vec::<String>::new());
-        assert_eq!(p.remaining.len(), 1);
+        assert_eq!(p.remaining, [0]);
     }
 }

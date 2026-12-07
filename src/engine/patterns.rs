@@ -22,10 +22,10 @@ use std::{
 use super::{
     Engine, Pattern, QueryError, level,
     line::LogLine,
-    logs,
+    logs::{self, Prepared},
     sql::{Direction, TimeRange},
 };
-use crate::{greptime::Schema, logql::ast::LogExpr};
+use crate::greptime::Schema;
 
 /// Newest lines clustered per request.
 const SAMPLE: usize = 10_000;
@@ -55,14 +55,14 @@ const ROOT: usize = 0;
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,
-    log: &LogExpr,
+    query: &Prepared<'_>,
     range: TimeRange,
     step: Duration,
 ) -> Result<Vec<Pattern>, QueryError> {
     let lines = logs::select(
         engine,
         schema,
-        log,
+        query,
         range,
         Direction::Backward,
         SAMPLE,

@@ -79,6 +79,21 @@ impl Pipeline {
     pub fn process(&self, line: &mut LogLine) -> bool {
         self.stages.iter().all(|stage| stage.process(line))
     }
+
+    /// Runs only the stages at `indices` (those SQL didn't evaluate), in order.
+    pub fn process_only(&self, indices: &[usize], line: &mut LogLine) -> bool {
+        indices
+            .iter()
+            .all(|&i| self.stages.get(i).is_none_or(|stage| stage.process(line)))
+    }
+
+    /// The label filter at stage `i`, compiled, for SQL pushdown.
+    pub(crate) fn label_filter(&self, i: usize) -> Option<&Filter> {
+        match self.stages.get(i)? {
+            Compiled::LabelFilter(f) => Some(f),
+            _ => None,
+        }
+    }
 }
 
 impl Compiled {
@@ -326,7 +341,7 @@ fn label_matcher(m: &Matcher) -> Result<LabelMatcher, CompileError> {
 }
 
 #[derive(Debug)]
-enum Filter {
+pub(crate) enum Filter {
     And(Box<Filter>, Box<Filter>),
     Or(Box<Filter>, Box<Filter>),
     Str(LabelMatcher),

@@ -18,8 +18,8 @@ use super::{
     Engine, QueryError,
     eval::{Steps, Track, check_series, count_f64, group_labels},
     line::{Labels, LogLine},
-    logs::{Scan, bad_regex},
-    pipeline::{ERROR, Pipeline, Unwrapper},
+    logs::{Prepared, Scan},
+    pipeline::{ERROR, Unwrapper},
     sql::{self, Direction, GroupBy, Measure, TimeRange},
 };
 use crate::{
@@ -30,20 +30,46 @@ use crate::{
 /// Most buckets per series the fast path asks GreptimeDB for.
 const MAX_BUCKETS: i64 = 50_000;
 
-/// The tracks of `r` at every step; `grouping` is its effective grouping. `schema: None`
-/// means there is no table yet, so no data.
+/// A range aggregation, compiled and checked before anything runs.
+#[derive(Debug)]
+pub(super) struct RangeQuery<'a> {
+    r: &'a RangeAgg,
+    /// The effective grouping, see `eval::range_aggs`
+    grouping: Option<Grouping>,
+    log: Prepared<'a>,
+    unwrapper: Option<Unwrapper>,
+    window: Window,
+}
+
+impl<'a> RangeQuery<'a> {
+    pub(super) fn new(r: &'a RangeAgg, grouping: Option<Grouping>) -> Result<Self, QueryError> {
+        Ok(Self {
+            r,
+            grouping,
+            log: Prepared::new(&r.log)?,
+            unwrapper: r
+                .unwrap
+                .as_ref()
+                .map(Unwrapper::new)
+                .transpose()
+                .map_err(|e| QueryError::BadRequest(e.to_string()))?,
+            window: Window::new(r)?,
+        })
+    }
+}
+
+/// The tracks of `q` at every step. `schema: None` means there is no table yet, so no data.
 pub(super) async fn fetch(
     engine: &Engine,
     schema: Option<&Schema>,
-    r: &RangeAgg,
-    grouping: Option<&Grouping>,
+    q: &RangeQuery<'_>,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
-    let window = Window::new(r)?;
+    let r = q.r;
     let Some(schema) = schema else {
         return Ok(absent(r, Vec::new(), steps));
     };
-    let pushed = sql::pushdown(schema, &r.log).map_err(|e| bad_regex(&e))?;
+    let pushed = sql::pushdown(schema, &q.log);
     let countable = matches!(
         r.op,
         RangeOp::CountOverTime
@@ -55,20 +81,11 @@ pub(super) async fn fetch(
     let tracks = if countable
         && r.unwrap.is_none()
         && pushed.remaining.is_empty()
-        && window.aligned(steps, schema.time_unit.nanos())
+        && q.window.aligned(steps, schema.time_unit.nanos())
     {
-        fast(
-            engine,
-            schema,
-            r,
-            grouping,
-            &pushed.conditions,
-            &window,
-            steps,
-        )
-        .await?
+        fast(engine, schema, q, &pushed.conditions, steps).await?
     } else {
-        slow(engine, schema, r, grouping, &pushed, &window, steps).await?
+        slow(engine, schema, q, &pushed, steps).await?
     };
     Ok(absent(r, tracks, steps))
 }
@@ -173,14 +190,13 @@ fn gcd(a: i64, b: i64) -> i64 {
 async fn fast(
     engine: &Engine,
     schema: &Schema,
-    r: &RangeAgg,
-    grouping: Option<&Grouping>,
+    q: &RangeQuery<'_>,
     conditions: &[String],
-    window: &Window,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
+    let (r, grouping, window) = (q.r, q.grouping.as_ref(), q.window);
     let unit = schema.time_unit.nanos();
-    let (width, origin, count) = buckets(*window, steps, unit)?;
+    let (width, origin, count) = buckets(window, steps, unit)?;
     let group = match grouping {
         _ if r.op == RangeOp::AbsentOverTime => GroupBy::Labels(&[]),
         Some(g) if !g.without => GroupBy::Labels(&g.labels),
@@ -227,7 +243,7 @@ async fn fast(
         .into_iter()
         .map(|(labels, buckets)| Track {
             labels,
-            values: bucket_windows(r.op, &buckets, *window, steps, unit),
+            values: bucket_windows(r.op, &buckets, window, steps, unit),
         })
         .collect())
 }
@@ -279,20 +295,11 @@ fn series_labels(
 async fn slow(
     engine: &Engine,
     schema: &Schema,
-    r: &RangeAgg,
-    grouping: Option<&Grouping>,
+    q: &RangeQuery<'_>,
     pushed: &sql::Pushdown,
-    window: &Window,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
-    let compile = |e: super::pipeline::CompileError| QueryError::BadRequest(e.to_string());
-    let pipeline = Pipeline::new(&pushed.remaining).map_err(compile)?;
-    let unwrapper = r
-        .unwrap
-        .as_ref()
-        .map(Unwrapper::new)
-        .transpose()
-        .map_err(compile)?;
+    let (r, grouping, window) = (q.r, q.grouping.as_ref(), q.window);
     let keep_errors = keeps_errors(r);
     let max_rows = engine.limits.max_scan_rows;
     let mut scan = Scan::new(
@@ -317,7 +324,7 @@ async fn slow(
             break;
         }
         for mut line in lines {
-            let Some(value) = sample(&pipeline, unwrapper.as_ref(), r.op, &mut line) else {
+            let Some(value) = sample(q, &pushed.remaining, &mut line) else {
                 continue;
             };
             let labels = if r.op == RangeOp::AbsentOverTime {
@@ -353,7 +360,7 @@ async fn slow(
                     let end = window.end(steps, i);
                     let lo = points.partition_point(|p| p.0 <= end - window.range);
                     let hi = points.partition_point(|p| p.0 <= end);
-                    over_time(r.op, &points[lo..hi], *window, end)
+                    over_time(r.op, &points[lo..hi], window, end)
                 })
                 .collect();
             Track { labels, values }
@@ -361,19 +368,15 @@ async fn slow(
         .collect())
 }
 
-/// The sample a line contributes after the pipeline: the unwrapped value, else 1 or its bytes.
-fn sample(
-    pipeline: &Pipeline,
-    unwrapper: Option<&Unwrapper>,
-    op: RangeOp,
-    line: &mut LogLine,
-) -> Option<f64> {
-    if !pipeline.process(line) {
+/// The sample a line contributes after the `remaining` stages: the unwrapped value, else 1 or
+/// its bytes.
+fn sample(q: &RangeQuery<'_>, remaining: &[usize], line: &mut LogLine) -> Option<f64> {
+    if !q.log.pipeline.process_only(remaining, line) {
         return None;
     }
-    match unwrapper {
+    match &q.unwrapper {
         Some(u) => u.process(line),
-        None if matches!(op, RangeOp::BytesOverTime | RangeOp::BytesRate) => {
+        None if matches!(q.r.op, RangeOp::BytesOverTime | RangeOp::BytesRate) => {
             Some(count_f64(line.line.len()))
         }
         None => Some(1.0),

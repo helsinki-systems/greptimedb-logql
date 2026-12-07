@@ -24,6 +24,7 @@ use crate::{
     logql::ast::{Expr, LogExpr, Matcher, SampleExpr},
 };
 
+pub use logs::Prepared;
 pub use result::{
     Entry, FieldSummary, Pattern, QueryError, QueryParams, QueryResult, Sample, Series, Stream,
 };
@@ -66,10 +67,13 @@ impl Engine {
         params: &QueryParams,
     ) -> Result<QueryResult, QueryError> {
         match expr {
-            Expr::Log(log) => Ok(QueryResult::Streams(match self.table().await? {
-                Some(schema) => logs::query(self, &schema, log, params).await?,
-                None => Vec::new(),
-            })),
+            Expr::Log(log) => {
+                let query = Prepared::new(log)?;
+                Ok(QueryResult::Streams(match self.table().await? {
+                    Some(schema) => logs::query(self, &schema, &query, params).await?,
+                    None => Vec::new(),
+                }))
+            }
             Expr::Sample(sample) => self.metric(sample, params).await,
         }
     }
@@ -80,7 +84,11 @@ impl Engine {
         params: &QueryParams,
     ) -> Result<QueryResult, QueryError> {
         let steps = eval::Steps::new(params, self.limits.max_points)?;
-        let ranges = eval::range_aggs(expr);
+        let regexes = eval::label_regexes(expr)?;
+        let ranges = eval::range_aggs(expr)
+            .into_iter()
+            .map(|(r, grouping)| range::RangeQuery::new(r, grouping))
+            .collect::<Result<Vec<_>, _>>()?;
         // `vector(1)+vector(1)` (Grafana's health check) needs no table.
         let schema = if ranges.is_empty() {
             None
@@ -88,11 +96,15 @@ impl Engine {
             self.table().await?
         };
         let mut fetched = Vec::with_capacity(ranges.len());
-        for (r, grouping) in &ranges {
-            fetched
-                .push(range::fetch(self, schema.as_deref(), r, grouping.as_ref(), &steps).await?);
+        for q in &ranges {
+            fetched.push(range::fetch(self, schema.as_deref(), q, &steps).await?);
         }
-        let value = eval::eval(expr, &steps, &mut fetched.into_iter())?;
+        let value = eval::eval(
+            expr,
+            &steps,
+            &mut fetched.into_iter(),
+            &mut regexes.into_iter(),
+        )?;
         eval::into_result(
             value,
             &steps,
@@ -102,11 +114,11 @@ impl Engine {
         )
     }
 
-    /// Up to `limit` lines of the log query `log` in `range`, after its pipeline, that `keep`
+    /// Up to `limit` lines of the log query `query` in `range`, after its pipeline, that `keep`
     /// accepts. Live tailing uses it to skip lines it sent already.
     pub async fn lines(
         &self,
-        log: &LogExpr,
+        query: &Prepared<'_>,
         range: TimeRange,
         direction: Direction,
         limit: usize,
@@ -115,7 +127,7 @@ impl Engine {
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        logs::select(self, &schema, log, range, direction, limit, keep).await
+        logs::select(self, &schema, query, range, direction, limit, keep).await
     }
 
     /// `/labels`: indexed labels with data in range, sorted. `selector` narrows it.
@@ -124,10 +136,11 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
+        let selector = matcher::compile(selector.unwrap_or_default())?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::labels(self, &schema, selector, range).await
+        metadata::labels(self, &schema, &selector, range).await
     }
 
     /// `/label/<name>/values`, sorted. Works for `detected_level` too.
@@ -137,10 +150,11 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
+        let selector = matcher::compile(selector.unwrap_or_default())?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::label_values(self, &schema, name, selector, range).await
+        metadata::label_values(self, &schema, name, &selector, range).await
     }
 
     /// `/series`: distinct label sets matching any of the selectors.
@@ -149,18 +163,23 @@ impl Engine {
         selectors: &[Vec<Matcher>],
         range: TimeRange,
     ) -> Result<Vec<Labels>, QueryError> {
+        let selectors = selectors
+            .iter()
+            .map(|s| matcher::compile(s))
+            .collect::<Result<Vec<_>, _>>()?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::series(self, &schema, selectors, range).await
+        metadata::series(self, &schema, &selectors, range).await
     }
 
     /// `/index/stats`
     pub async fn stats(&self, selector: &[Matcher], range: TimeRange) -> Result<Stats, QueryError> {
+        let selector = matcher::compile(selector)?;
         let Some(schema) = self.table().await? else {
             return Ok(Stats::default());
         };
-        metadata::stats(self, &schema, selector, range).await
+        metadata::stats(self, &schema, &selector, range).await
     }
 
     /// `/index/volume`: bytes per combination of the labels named in `selector` (like Loki),
@@ -171,10 +190,11 @@ impl Engine {
         range: TimeRange,
         limit: usize,
     ) -> Result<Vec<(Labels, u64)>, QueryError> {
+        let selector = matcher::compile(selector)?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::volume(self, &schema, selector, range, limit).await
+        metadata::volume(self, &schema, &selector, range, limit).await
     }
 
     /// `/detected_labels`: indexed labels and their cardinality; `selector` may be empty.
@@ -183,10 +203,11 @@ impl Engine {
         selector: &[Matcher],
         range: TimeRange,
     ) -> Result<Vec<(String, u64)>, QueryError> {
+        let selector = matcher::compile(selector)?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::detected_labels(self, &schema, selector, range).await
+        metadata::detected_labels(self, &schema, &selector, range).await
     }
 
     /// `/detected_fields`: fields found in (a sample of) the lines `log` selects.
@@ -196,10 +217,11 @@ impl Engine {
         range: TimeRange,
         limit: usize,
     ) -> Result<Vec<FieldSummary>, QueryError> {
+        let query = Prepared::new(log)?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::detected_fields(self, &schema, log, range, limit).await
+        metadata::detected_fields(self, &schema, &query, range, limit).await
     }
 
     /// `/patterns`: Drain clusters of the newest lines `log` selects, per level, with their
@@ -210,10 +232,11 @@ impl Engine {
         range: TimeRange,
         step: Duration,
     ) -> Result<Vec<Pattern>, QueryError> {
+        let query = Prepared::new(log)?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        patterns::query(self, &schema, log, range, step).await
+        patterns::query(self, &schema, &query, range, step).await
     }
 
     /// `/detected_field/<name>/values`
@@ -224,9 +247,10 @@ impl Engine {
         range: TimeRange,
         limit: usize,
     ) -> Result<Vec<String>, QueryError> {
+        let query = Prepared::new(log)?;
         let Some(schema) = self.table().await? else {
             return Ok(Vec::new());
         };
-        metadata::detected_field_values(self, &schema, name, log, range, limit).await
+        metadata::detected_field_values(self, &schema, name, &query, range, limit).await
     }
 }

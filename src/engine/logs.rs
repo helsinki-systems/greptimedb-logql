@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::{
     Engine, Entry, QueryError, QueryParams, Stream,
     line::{Labels, LogLine},
+    matcher::{self, LabelMatcher},
     pipeline::Pipeline,
     sql::{self, Direction, TimeRange},
 };
@@ -94,24 +95,39 @@ impl<'a> Scan<'a> {
     }
 }
 
-pub(super) fn bad_regex(e: &regex::Error) -> QueryError {
-    QueryError::BadRequest(format!("invalid regex: {e}"))
+/// A log query compiled once, before anything runs: an invalid regex or template fails here.
+/// Live tailing reuses it for every poll.
+#[derive(Debug)]
+pub struct Prepared<'a> {
+    pub(crate) log: &'a LogExpr,
+    pub(crate) selector: Vec<LabelMatcher>,
+    /// All stages; [`sql::pushdown`] tells which still need to run
+    pub(crate) pipeline: Pipeline,
 }
 
-/// Up to `limit` lines `log` selects, in `direction` order, after its pipeline and `keep`.
+impl<'a> Prepared<'a> {
+    pub fn new(log: &'a LogExpr) -> Result<Self, QueryError> {
+        Ok(Self {
+            log,
+            selector: matcher::compile(&log.selector)?,
+            pipeline: Pipeline::new(&log.pipeline)
+                .map_err(|e| QueryError::BadRequest(e.to_string()))?,
+        })
+    }
+}
+
+/// Up to `limit` lines `query` selects, in `direction` order, after its pipeline and `keep`.
 /// Stops early after `max_scan_rows` rows, returning what it has.
 pub(super) async fn select(
     engine: &Engine,
     schema: &Schema,
-    log: &LogExpr,
+    query: &Prepared<'_>,
     range: TimeRange,
     direction: Direction,
     limit: usize,
     mut keep: impl FnMut(&LogLine) -> bool,
 ) -> Result<Vec<LogLine>, QueryError> {
-    let pushed = sql::pushdown(schema, log).map_err(|e| bad_regex(&e))?;
-    let pipeline =
-        Pipeline::new(&pushed.remaining).map_err(|e| QueryError::BadRequest(e.to_string()))?;
+    let pushed = sql::pushdown(schema, query);
     // Without stages left every row is kept, so one query of `limit` rows does it.
     let page = if pushed.remaining.is_empty() {
         limit
@@ -135,7 +151,7 @@ pub(super) async fn select(
             break;
         }
         for mut line in lines {
-            if pipeline.process(&mut line) && keep(&line) {
+            if query.pipeline.process_only(&pushed.remaining, &mut line) && keep(&line) {
                 out.push(line);
                 if out.len() == limit {
                     break 'pages;
@@ -158,7 +174,7 @@ pub(super) async fn select(
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,
-    log: &LogExpr,
+    query: &Prepared<'_>,
     params: &QueryParams,
 ) -> Result<Vec<Stream>, QueryError> {
     let range = if params.instant {
@@ -173,9 +189,15 @@ pub(super) async fn query(
         }
     };
     let limit = params.limit.min(engine.limits.max_entries);
-    let lines = select(engine, schema, log, range, params.direction, limit, |_| {
-        true
-    })
+    let lines = select(
+        engine,
+        schema,
+        query,
+        range,
+        params.direction,
+        limit,
+        |_| true,
+    )
     .await?;
     let mut streams: BTreeMap<Labels, Vec<Entry>> = BTreeMap::new();
     for line in lines {

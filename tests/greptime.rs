@@ -8,7 +8,9 @@ use std::{collections::BTreeMap, time::Duration};
 use greptime_logql::{
     config::GreptimeConfig,
     engine::{
+        Prepared,
         line::Labels,
+        matcher,
         sql::{self, Direction, GroupBy, Measure, TimeRange},
     },
     greptime::{Client, Error, Schema, SchemaCache, TimeUnit},
@@ -117,10 +119,10 @@ async fn logs_table(name: &str) -> Option<(Client, Schema)> {
 }
 
 async fn lines(client: &Client, schema: &Schema, log: LogExpr) -> Vec<String> {
-    let pushed = sql::pushdown(schema, &log).unwrap();
+    let pushed = sql::pushdown(schema, &Prepared::new(&log).unwrap());
     assert_eq!(
         pushed.remaining,
-        Vec::<Stage>::new(),
+        Vec::<usize>::new(),
         "expected everything to be pushed down"
     );
     let sql = sql::select_lines(schema, &pushed.conditions, ALL, Direction::Forward, 100, 0);
@@ -397,7 +399,10 @@ async fn aggregations() {
         let client = client.clone();
         async move { client.query(&sql).await.unwrap() }
     };
-    let nginx = sql::matchers(&schema, &[m("service_name", MatchOp::Eq, "nginx")]).unwrap();
+    let nginx = sql::matchers(
+        &schema,
+        &matcher::compile(&[m("service_name", MatchOp::Eq, "nginx")]).unwrap(),
+    );
 
     let sql = sql::bucket_counts(
         &schema,

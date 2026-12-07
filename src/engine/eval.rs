@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use regex::Regex;
+
 use super::{
     QueryError, QueryParams, QueryResult, Sample, Series, line::Labels, matcher::anchored,
 };
@@ -118,11 +120,36 @@ pub(super) fn range_aggs(expr: &SampleExpr) -> Vec<(&RangeAgg, Option<Grouping>)
     out
 }
 
-/// Evaluates `expr`; `ranges` yields the tracks of [`range_aggs`] in the same order.
+/// The `label_replace` regexes of `expr`, compiled, in evaluation order.
+pub(super) fn label_regexes(expr: &SampleExpr) -> Result<Vec<Regex>, QueryError> {
+    fn walk(expr: &SampleExpr, out: &mut Vec<Regex>) -> Result<(), QueryError> {
+        match expr {
+            SampleExpr::LabelReplace(l) => {
+                out.push(anchored(&l.regex).map_err(|e| {
+                    QueryError::BadRequest(format!("invalid regex in label_replace: {e}"))
+                })?);
+                walk(&l.inner, out)
+            }
+            SampleExpr::Vector(v) => walk(&v.inner, out),
+            SampleExpr::Binary(b) => {
+                walk(&b.lhs, out)?;
+                walk(&b.rhs, out)
+            }
+            SampleExpr::Range(_) | SampleExpr::Literal(_) | SampleExpr::VectorLiteral(_) => Ok(()),
+        }
+    }
+    let mut out = Vec::new();
+    walk(expr, &mut out)?;
+    Ok(out)
+}
+
+/// Evaluates `expr`; `ranges` yields the tracks of [`range_aggs`] and `regexes` the
+/// [`label_regexes`], in the same order.
 pub(super) fn eval(
     expr: &SampleExpr,
     steps: &Steps,
     ranges: &mut impl Iterator<Item = Vec<Track>>,
+    regexes: &mut impl Iterator<Item = Regex>,
 ) -> Result<Value, QueryError> {
     Ok(match expr {
         SampleExpr::Range(_) => Value::Vector(ranges.next().unwrap_or_default()),
@@ -132,16 +159,20 @@ pub(super) fn eval(
             values: vec![Some(*v); steps.len],
         }]),
         SampleExpr::Vector(v) => {
-            let inner = vector(eval(&v.inner, steps, ranges)?, "aggregation")?;
+            let inner = vector(eval(&v.inner, steps, ranges, regexes)?, "aggregation")?;
             Value::Vector(aggregate(v.op, v.grouping.as_ref(), inner, steps.len))
         }
         SampleExpr::LabelReplace(l) => {
-            let inner = vector(eval(&l.inner, steps, ranges)?, "label_replace")?;
-            Value::Vector(label_replace(inner, l)?)
+            let re = regexes.next();
+            let inner = vector(eval(&l.inner, steps, ranges, regexes)?, "label_replace")?;
+            match re {
+                Some(re) => Value::Vector(label_replace(inner, l, &re)?),
+                None => Value::Vector(inner),
+            }
         }
         SampleExpr::Binary(b) => {
-            let lhs = eval(&b.lhs, steps, ranges)?;
-            let rhs = eval(&b.rhs, steps, ranges)?;
+            let lhs = eval(&b.lhs, steps, ranges, regexes)?;
+            let rhs = eval(&b.rhs, steps, ranges, regexes)?;
             binary(b, lhs, rhs, steps.len)?
         }
     })
@@ -583,9 +614,12 @@ fn result_metric(many: &Labels, one: &Labels, matching: Option<&VectorMatching>)
     labels
 }
 
-fn label_replace(tracks: Vec<Track>, lr: &LabelReplace) -> Result<Vec<Track>, QueryError> {
-    let re = anchored(&lr.regex)
-        .map_err(|e| QueryError::BadRequest(format!("invalid regex in label_replace: {e}")))?;
+/// `re` is the anchored `lr.regex`.
+fn label_replace(
+    tracks: Vec<Track>,
+    lr: &LabelReplace,
+    re: &Regex,
+) -> Result<Vec<Track>, QueryError> {
     let mut out = Output::new(tracks.first().map_or(0, |t| t.values.len()));
     for t in tracks {
         let mut labels = t.labels;

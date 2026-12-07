@@ -37,7 +37,14 @@ fn run(query: &str, inputs: Vec<Vec<Track>>) -> Result<Value, QueryError> {
         step_ns: 1,
         len,
     };
-    eval(&sample_expr(query), &steps, &mut inputs.into_iter())
+    let expr = sample_expr(query);
+    let regexes = label_regexes(&expr)?;
+    eval(
+        &expr,
+        &steps,
+        &mut inputs.into_iter(),
+        &mut regexes.into_iter(),
+    )
 }
 
 /// Like `run`, expecting a vector, sorted by labels.

@@ -797,6 +797,26 @@ async fn health_check_and_missing_table() {
         e.detected_field_values("x", &log, HOUR, 10).await.unwrap(),
         Vec::<String>::new()
     );
+
+    // Invalid queries fail before the table is looked up.
+    for q in [
+        r#"{job=~"("}"#,
+        r#"{job="a"} |~ "(""#,
+        r#"{job="a"} | x=~"(""#,
+        r#"rate({job="a"} | line_format "{{" [1m])"#,
+        r#"label_replace(vector(1), "a", "$1", "b", "(")"#,
+    ] {
+        let got = query(&e, q, &range_params(0, 60, 1)).await;
+        assert!(
+            matches!(got, Err(QueryError::BadRequest(_))),
+            "{q}: {got:?}"
+        );
+    }
+    let bad = parse_selector(r#"{job=~"("}"#).unwrap();
+    assert!(matches!(
+        e.labels(Some(&bad), HOUR).await,
+        Err(QueryError::BadRequest(_))
+    ));
 }
 
 #[tokio::test]

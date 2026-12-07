@@ -2,12 +2,22 @@
 
 use regex::Regex;
 
+use super::QueryError;
 use crate::logql::ast::{MatchOp, Matcher};
 
 /// A regex that must match the whole value, with `.` matching newlines, like Loki's label
 /// regexes.
 pub fn anchored(re: &str) -> Result<Regex, regex::Error> {
     Regex::new(&format!("^(?s:{re})$"))
+}
+
+/// Compiles a stream selector.
+pub fn compile(selector: &[Matcher]) -> Result<Vec<LabelMatcher>, QueryError> {
+    selector
+        .iter()
+        .map(LabelMatcher::new)
+        .collect::<Result<_, _>>()
+        .map_err(|e| QueryError::BadRequest(format!("invalid regex: {e}")))
 }
 
 /// A compiled [`Matcher`].
