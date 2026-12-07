@@ -2,19 +2,20 @@
 //!
 //! SQL does what it can (`sql::pushdown`), the Rust pipeline the rest. Log queries live in
 //! `logs`, range aggregations in `range`, everything above them in `eval`, metadata endpoints
-//! in `metadata`. A missing table (nothing pushed yet) gives empty results, not errors.
+//! in `metadata`, log patterns in `patterns`. A missing table (nothing pushed yet) gives empty results, not errors.
 
 mod eval;
 pub mod level;
 pub mod line;
 mod logs;
 mod metadata;
+mod patterns;
 pub mod pipeline;
 mod range;
 pub mod result;
 pub mod sql;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     config::Limits,
@@ -23,7 +24,7 @@ use crate::{
 };
 
 pub use result::{
-    Entry, FieldSummary, QueryError, QueryParams, QueryResult, Sample, Series, Stream,
+    Entry, FieldSummary, Pattern, QueryError, QueryParams, QueryResult, Sample, Series, Stream,
 };
 pub use sql::{Direction, Stats, TimeRange};
 
@@ -198,6 +199,20 @@ impl Engine {
             return Ok(Vec::new());
         };
         metadata::detected_fields(self, &schema, log, range, limit).await
+    }
+
+    /// `/patterns`: Drain clusters of the newest lines `log` selects, per level, with their
+    /// line counts per `step`. Most frequent first.
+    pub async fn patterns(
+        &self,
+        log: &LogExpr,
+        range: TimeRange,
+        step: Duration,
+    ) -> Result<Vec<Pattern>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        patterns::query(self, &schema, log, range, step).await
     }
 
     /// `/detected_field/<name>/values`

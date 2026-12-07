@@ -74,6 +74,16 @@ pub struct FieldSummary {
     pub json_path: Vec<String>,
 }
 
+/// One entry of Drilldown's `patterns`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    /// Loki's pattern syntax: literal text and `<_>` wildcards
+    pub pattern: String,
+    pub level: String,
+    /// `(unix seconds, lines)` per step, ascending
+    pub samples: Vec<(i64, u64)>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
     /// The query is invalid or unsupported (HTTP 400)
