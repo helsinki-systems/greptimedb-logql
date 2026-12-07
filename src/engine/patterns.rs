@@ -16,6 +16,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     iter,
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -66,18 +67,41 @@ pub(super) async fn query(
         |_| true,
     )
     .await?;
-    Ok(patterns(lines, step))
+    let lines = lines.into_iter().map(Sampled::from).collect();
+    // Clustering is CPU-bound, so it stays off the async workers.
+    match tokio::task::spawn_blocking(move || patterns(lines, step)).await {
+        Ok(patterns) => Ok(patterns),
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
 }
 
-/// Clusters `lines` (newest first) per `detected_level` and counts each pattern's lines per
-/// `step` (at least 10s), most frequent pattern first.
-fn patterns(mut lines: Vec<LogLine>, step: Duration) -> Vec<Pattern> {
+/// What clustering needs of a line.
+#[derive(Debug)]
+struct Sampled {
+    ts_ns: i64,
+    level: &'static str,
+    line: String,
+}
+
+impl From<LogLine> for Sampled {
+    fn from(line: LogLine) -> Self {
+        Self {
+            ts_ns: line.ts_ns,
+            level: level_of(&line),
+            line: line.line,
+        }
+    }
+}
+
+/// Clusters `lines` (newest first) per level and counts each pattern's lines per `step` (at
+/// least 10s), most frequent pattern first.
+fn patterns(mut lines: Vec<Sampled>, step: Duration) -> Vec<Pattern> {
     // Drain learns in arrival order.
     lines.reverse();
     let mut drains: BTreeMap<&str, Drain> = BTreeMap::new();
     let mut members: BTreeMap<(&str, usize), Vec<usize>> = BTreeMap::new();
     for (i, line) in lines.iter().enumerate() {
-        let level = level_of(line);
+        let level = line.level;
         if let Some(id) = drains.entry(level).or_default().train(&line.line) {
             members.entry((level, id)).or_default().push(i);
         }
@@ -184,6 +208,13 @@ fn is_delimiter(c: char) -> bool {
 fn is_delimiter_token(token: &str) -> bool {
     let mut chars = token.chars();
     chars.next().is_some_and(is_delimiter) && chars.next().is_none()
+}
+
+/// The root's key for lines of `n` tokens: `n` as text.
+fn count_key(n: usize) -> &'static str {
+    static KEYS: LazyLock<Vec<String>> =
+        LazyLock::new(|| (0..=MAX_TOKENS).map(|n| n.to_string()).collect());
+    KEYS.get(n).map_or("", String::as_str)
 }
 
 /// Tree levels a line walks down: one per leading token, up to [`MAX_NODE_DEPTH`], but never
@@ -303,7 +334,7 @@ impl Drain {
     /// The cluster most similar to the tokens among those at their leaf with the same spacing
     /// and punctuation, if similar enough. Ties go to the cluster with more wildcards.
     fn search(&self, tokens: &[&str], spaces: &[usize]) -> Option<usize> {
-        let mut node = self.child(ROOT, &tokens.len().to_string())?;
+        let mut node = self.child(ROOT, count_key(tokens.len()))?;
         for token in tokens.iter().take(depth(tokens.len())) {
             node = self
                 .child(node, token)
@@ -340,7 +371,7 @@ impl Drain {
     /// Adds a new cluster to the tree. Tokens with digits, and tokens arriving at a node that
     /// is full, take the wildcard branch.
     fn add(&mut self, id: usize, tokens: &[String]) {
-        let mut node = self.child_or_insert(ROOT, &tokens.len().to_string());
+        let mut node = self.child_or_insert(ROOT, count_key(tokens.len()));
         for token in tokens.iter().take(depth(tokens.len())) {
             if let Some(child) = self.child(node, token) {
                 node = child;
@@ -657,7 +688,8 @@ mod tests {
         ];
         // Newest first, as sampled.
         lines.sort_by_key(|l| -l.ts_ns);
-        let got = patterns(lines, Duration::from_secs(15));
+        let sampled = |lines: Vec<LogLine>| lines.into_iter().map(Sampled::from).collect();
+        let got = patterns(sampled(lines), Duration::from_secs(15));
         let summary: Vec<_> = got
             .iter()
             .map(|p| (p.pattern.as_str(), p.level.as_str(), p.samples.clone()))
@@ -675,7 +707,10 @@ mod tests {
             ]
         );
         // Steps under 10s count as 10s.
-        let got = patterns(vec![line(1009, "info", "a b c d")], Duration::from_secs(1));
+        let got = patterns(
+            sampled(vec![line(1009, "info", "a b c d")]),
+            Duration::from_secs(1),
+        );
         assert_eq!(got[0].samples, [(1000, 1)]);
     }
 }
