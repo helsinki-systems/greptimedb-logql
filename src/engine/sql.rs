@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, fmt::Write as _, mem, time::Duration};
 
 use serde_json::Value;
 
-pub use pushdown::{Pushdown, matchers, pushdown};
+pub use pushdown::{Pushdown, any_matchers, matchers, pushdown};
 
 use super::{
     QueryError, level,

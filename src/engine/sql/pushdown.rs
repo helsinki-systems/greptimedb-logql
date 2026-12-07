@@ -80,20 +80,43 @@ pub fn pushdown(schema: &Schema, query: &Prepared<'_>) -> Pushdown {
     }
 }
 
-/// Conditions for a compiled stream selector, e.g. the `query`/`match[]` of metadata
-/// endpoints.
+/// Conditions for a compiled stream selector, e.g. the `query` of metadata endpoints.
 #[must_use]
 pub fn matchers(schema: &Schema, selector: &[LabelMatcher]) -> Vec<String> {
     let mut conditions = Vec::new();
     for m in selector {
-        let cond = if schema.is_label(&m.name) {
-            column_matcher(&quote_ident(&m.name), true, m)
-        } else {
-            Cond::known(m.matches(""))
-        };
-        cond.push_to(&mut conditions);
+        stream_matcher(schema, m).push_to(&mut conditions);
     }
     conditions
+}
+
+/// One condition for the lines any of `selectors` selects, like `/series`' `match[]`; no
+/// selectors select everything.
+#[must_use]
+pub fn any_matchers(schema: &Schema, selectors: &[Vec<LabelMatcher>]) -> Vec<String> {
+    let mut conditions = Vec::new();
+    if !selectors.is_empty() {
+        selectors
+            .iter()
+            .map(|selector| {
+                selector
+                    .iter()
+                    .map(|m| stream_matcher(schema, m))
+                    .fold(Cond::True, Cond::and)
+            })
+            .fold(Cond::False, Cond::or)
+            .push_to(&mut conditions);
+    }
+    conditions
+}
+
+/// A stream matcher; labels that aren't columns are missing, i.e. `""`.
+fn stream_matcher(schema: &Schema, m: &LabelMatcher) -> Cond {
+    if schema.is_label(&m.name) {
+        column_matcher(&quote_ident(&m.name), true, m)
+    } else {
+        Cond::known(m.matches(""))
+    }
 }
 
 /// A condition, folded where it is known at plan time.
@@ -333,6 +356,32 @@ mod tests {
         // Not a column: compared against "".
         assert_eq!(conds(&[m("pod", MatchOp::Eq, "")]), Vec::<String>::new());
         assert_eq!(conds(&[m("pod", MatchOp::Re, ".+")]), ["FALSE"]);
+    }
+
+    #[test]
+    fn any_selector() {
+        let s = schema();
+        let any = |selectors: &[&[Matcher]]| {
+            let selectors: Vec<_> = selectors
+                .iter()
+                .map(|sel| matcher::compile(sel).unwrap())
+                .collect();
+            any_matchers(&s, &selectors)
+        };
+        let a = m("job", MatchOp::Eq, "a");
+        let b = m("level", MatchOp::Eq, "b");
+        let missing = m("pod", MatchOp::Eq, "x");
+        assert_eq!(any(&[]), Vec::<String>::new());
+        assert_eq!(any(&[&[]]), Vec::<String>::new());
+        assert_eq!(
+            any(&[&[a.clone(), b.clone()], std::slice::from_ref(&b)]),
+            [r#"(("job" = 'a') AND ("level" = 'b')) OR ("level" = 'b')"#]
+        );
+        assert_eq!(
+            any(&[&[a.clone(), missing.clone()], &[b]]),
+            [r#""level" = 'b'"#]
+        );
+        assert_eq!(any(&[&[a, missing]]), ["FALSE"]);
     }
 
     #[test]

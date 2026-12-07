@@ -76,24 +76,19 @@ pub(super) async fn label_values(
     fetch(engine, sql, sql::decode_label_values).await
 }
 
-/// Union over the selectors; no selectors select everything.
+/// Union over the selectors, sorted; no selectors select everything.
 pub(super) async fn series(
     engine: &Engine,
     schema: &Schema,
     selectors: &[Vec<LabelMatcher>],
     range: TimeRange,
 ) -> Result<Vec<Labels>, QueryError> {
-    let mut out = BTreeSet::new();
-    let all = [Vec::new()];
-    for selector in if selectors.is_empty() {
-        &all[..]
-    } else {
-        selectors
-    } {
-        let sql = sql::series(schema, &sql::matchers(schema, selector), range, MAX_VALUES);
-        out.extend(fetch(engine, sql, sql::decode_series).await?);
-    }
-    Ok(out.into_iter().collect())
+    let conditions = sql::any_matchers(schema, selectors);
+    let sql = sql::series(schema, &conditions, range, MAX_VALUES);
+    let mut series = fetch(engine, sql, sql::decode_series).await?;
+    series.sort();
+    series.dedup();
+    Ok(series)
 }
 
 pub(super) async fn stats(
