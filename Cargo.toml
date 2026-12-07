@@ -1,0 +1,68 @@
+[package]
+name = "greptime-logql"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+description = "Loki query API (LogQL) on top of GreptimeDB"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+# Exports traces via OTLP when --otel-endpoint is set
+otel = [
+  "dep:opentelemetry",
+  "dep:opentelemetry_sdk",
+  "dep:opentelemetry-otlp",
+  "dep:tracing-opentelemetry",
+]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "tracing", "matched-path"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+fs-err = { version = "3.0", features = ["tokio"] }
+regex = "1.10"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
+secrecy = { version = "0.10", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+tokio = { version = "1.37", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
+tower-http = { version = "0.7", features = ["trace", "compression-gzip", "decompression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["registry", "env-filter", "fmt"] }
+url = "2.5"
+
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"], optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "grpc-tonic"], optional = true }
+tracing-opentelemetry = { version = "0.34", optional = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+missing_debug_implementations = "deny"
+missing_copy_implementations = "deny"
+unused_qualifications = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+needless_collect = "deny"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
