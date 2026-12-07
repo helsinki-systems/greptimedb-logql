@@ -27,7 +27,7 @@ pub use result::{
 };
 pub use sql::{Direction, Stats, TimeRange};
 
-use line::Labels;
+use line::{Labels, LogLine};
 
 #[derive(Debug, Clone)]
 pub struct Engine {
@@ -98,6 +98,22 @@ impl Engine {
             eval::sorts(expr),
             self.limits.max_series,
         )
+    }
+
+    /// Up to `limit` lines of the log query `log` in `range`, after its pipeline, that `keep`
+    /// accepts. Live tailing uses it to skip lines it sent already.
+    pub async fn lines(
+        &self,
+        log: &LogExpr,
+        range: TimeRange,
+        direction: Direction,
+        limit: usize,
+        keep: impl FnMut(&LogLine) -> bool,
+    ) -> Result<Vec<LogLine>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        logs::select(self, &schema, log, range, direction, limit, keep).await
     }
 
     /// `/labels`: indexed labels with data in range, sorted. `selector` narrows it.

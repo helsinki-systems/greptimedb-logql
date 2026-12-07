@@ -98,8 +98,8 @@ pub(super) fn bad_regex(e: &regex::Error) -> QueryError {
     QueryError::BadRequest(format!("invalid regex: {e}"))
 }
 
-/// Up to `limit` lines `log` selects, in `direction` order, after its pipeline. Stops early
-/// after `max_scan_rows` rows, returning what it has.
+/// Up to `limit` lines `log` selects, in `direction` order, after its pipeline and `keep`.
+/// Stops early after `max_scan_rows` rows, returning what it has.
 pub(super) async fn select(
     engine: &Engine,
     schema: &Schema,
@@ -107,6 +107,7 @@ pub(super) async fn select(
     range: TimeRange,
     direction: Direction,
     limit: usize,
+    mut keep: impl FnMut(&LogLine) -> bool,
 ) -> Result<Vec<LogLine>, QueryError> {
     let pushed = sql::pushdown(schema, log).map_err(|e| bad_regex(&e))?;
     let pipeline =
@@ -134,7 +135,7 @@ pub(super) async fn select(
             break;
         }
         for mut line in lines {
-            if pipeline.process(&mut line) {
+            if pipeline.process(&mut line) && keep(&line) {
                 out.push(line);
                 if out.len() == limit {
                     break 'pages;
@@ -172,7 +173,10 @@ pub(super) async fn query(
         }
     };
     let limit = params.limit.min(engine.limits.max_entries);
-    let lines = select(engine, schema, log, range, params.direction, limit).await?;
+    let lines = select(engine, schema, log, range, params.direction, limit, |_| {
+        true
+    })
+    .await?;
     let mut streams: BTreeMap<Labels, Vec<Entry>> = BTreeMap::new();
     for line in lines {
         streams.entry(line.stream).or_default().push(Entry {

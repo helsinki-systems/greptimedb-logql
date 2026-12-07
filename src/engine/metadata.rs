@@ -154,6 +154,7 @@ pub(super) async fn detected_fields(
         range,
         Direction::Backward,
         DETECT_SAMPLE,
+        |_| true,
     )
     .await?;
     let mut fields: BTreeMap<String, Field> = BTreeMap::new();
@@ -206,6 +207,7 @@ pub(super) async fn detected_field_values(
         range,
         Direction::Backward,
         DETECT_SAMPLE,
+        |_| true,
     )
     .await?;
     let mut values = BTreeSet::new();
