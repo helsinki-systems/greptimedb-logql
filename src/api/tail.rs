@@ -93,6 +93,7 @@ pub(super) async fn tail(
         Err(rejection) => return Ok(rejection.into_response()),
     };
     let categorize = categorize(&headers);
+    let query = params.get("query").unwrap_or_default().to_owned();
     // Taken before the upgrade so the count is exact; refused tails get a close frame like Loki.
     let permit = Arc::clone(&tails.slots).try_acquire_owned().ok();
     Ok(ws.on_upgrade(move |mut socket| async move {
@@ -106,9 +107,9 @@ pub(super) async fn tail(
         };
         let result = match permit {
             Some(_permit) => {
-                tracing::info!(query = %log, "tail started");
+                tracing::info!(query, "tail started");
                 let result = tail.run(&mut socket).await;
-                tracing::info!(query = %log, "tail ended");
+                tracing::info!(query, "tail ended");
                 result
             }
             None => Err(format!(
@@ -117,7 +118,7 @@ pub(super) async fn tail(
             )),
         };
         if let Err(reason) = result {
-            tracing::warn!(query = %log, "tail failed: {reason}");
+            tracing::warn!(query, "tail failed: {reason}");
             let frame = CloseFrame {
                 code: close_code::ERROR,
                 reason: truncate(&reason, MAX_REASON).into(),

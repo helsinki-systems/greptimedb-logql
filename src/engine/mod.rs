@@ -68,7 +68,6 @@ impl Engine {
 
     /// `query` and `query_range`. Log queries give `Streams`; metric queries give `Matrix`
     /// (range) or `Vector`/`Scalar` (instant).
-    #[tracing::instrument(level = "info", skip_all, fields(query = %expr, instant = params.instant))]
     pub async fn query(
         &self,
         expr: &Expr,

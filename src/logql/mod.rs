@@ -1,7 +1,6 @@
-//! LogQL parsing and printing.
+//! LogQL parsing.
 
 pub mod ast;
-mod display;
 mod lexer;
 mod parse;
 #[cfg(test)]

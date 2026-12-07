@@ -29,7 +29,7 @@ const REAL_QUERIES: &[&str] = &[
     "sum   by (a)\n\t(count_over_time({a=\"b\"}   [3600s]))  /  count_over_time({a=\"b\"}[1d] offset 90s)",
 ];
 
-/// More syntax, for round-trips.
+/// More syntax.
 const SYNTAX: &[&str] = &[
     r#"{a="b"} |~ "\\d+\"" !~ "x" |= "\u00e9\t" | logfmt --strict --keep-empty a, b="c" | regexp `(?P<x>\d+)` | unpack | decolorize"#,
     r#"{a="b"} | x == 5 | y != -1.5 | d > 1h2m | e <= 10us | s > 1KiB | (a="b" or c="d") and e="f""#,
@@ -47,15 +47,9 @@ const SYNTAX: &[&str] = &[
 ];
 
 #[test]
-fn round_trips() {
+fn parses() {
     for q in REAL_QUERIES.iter().chain(SYNTAX) {
-        let expr = parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
-        let printed = expr.to_string();
-        assert_eq!(
-            parse(&printed).as_ref(),
-            Ok(&expr),
-            "{q}\nprinted as {printed}"
-        );
+        parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
     }
 }
 
@@ -109,48 +103,6 @@ fn equivalent_forms() {
     ];
     for (a, b) in cases {
         assert_eq!(parse(a), parse(b), "{a} vs {b}");
-    }
-}
-
-#[test]
-fn canonical_output() {
-    let cases = [
-        (
-            r#"sum(count_over_time({a="b"}|="x"or"y"[90m]offset 1h))by(a)"#,
-            r#"sum by (a) (count_over_time({a="b"} |= "x" or "y" [1h30m] offset 1h))"#,
-        ),
-        (
-            r#"{a="b"} |~ "\\d+" | pattern "<a> \"<b>\"""#,
-            r#"{a="b"} |~ `\d+` | pattern `<a> "<b>"`"#,
-        ),
-        (r#"{a="b\n`"}"#, r#"{a="b\n`"}"#),
-        (
-            "(1 + 2) * 3 ^ (2 ^ 1) - (4 - 5)",
-            "(1 + 2) * 3 ^ 2 ^ 1 - (4 - 5)",
-        ),
-        (
-            r#"{a="b"} | x="1", (y="2" or z="3")"#,
-            r#"{a="b"} | x="1" and (y="2" or z="3")"#,
-        ),
-        (
-            r#"{a="b"} | d > 1.5s | e < 10µs | s >= 1024B | x = 1e3"#,
-            r#"{a="b"} | d > 1s500ms | e < 10us | s >= 1KiB | x == 1000"#,
-        ),
-        (
-            r#"topk(5,rate({a="b"}[5m]))by(a)"#,
-            r#"topk by (a) (5, rate({a="b"}[5m]))"#,
-        ),
-        (
-            r#"rate({a="b"}[1d]) > bool on(a) group_left vector(1)"#,
-            r#"rate({a="b"}[1d]) > bool on (a) group_left vector(1)"#,
-        ),
-    ];
-    for (input, want) in cases {
-        assert_eq!(
-            parse(input).map(|e| e.to_string()).as_deref(),
-            Ok(want),
-            "{input}"
-        );
     }
 }
 
@@ -369,7 +321,7 @@ fn entry_points_reject_other_kinds() {
 
 #[test]
 fn rejects_deep_queries() {
-    // On a tokio worker's 2 MiB stack, to show that parsing, printing and dropping don't recurse
+    // On a tokio worker's 2 MiB stack, to show that parsing and dropping don't recurse
     // unbounded (debug builds take up to ~17 KiB per level)
     let run = || {
         let nest = |open: &str, inner: &str, close: &str| {
@@ -397,8 +349,7 @@ fn rejects_deep_queries() {
             r#" or x="1""#.repeat(25),
             ")".repeat(25)
         );
-        let expr = parse(&ok).unwrap();
-        assert_eq!(parse(&expr.to_string()), Ok(expr));
+        parse(&ok).unwrap();
     };
     std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)

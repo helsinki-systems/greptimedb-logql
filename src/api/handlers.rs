@@ -16,11 +16,8 @@ use super::{
     response::{self, success},
 };
 use crate::{
-    engine::{Direction, Engine, QueryParams, QueryResult, Sample, Series},
-    logql::{
-        self,
-        ast::{Expr, Grouping, LogExpr, RangeAgg, RangeOp, SampleExpr, VectorAgg, VectorOp},
-    },
+    engine::{Direction, Engine, QueryParams, QueryResult, Sample},
+    logql,
 };
 
 type Result<T = Response> = std::result::Result<T, ApiError>;
@@ -36,7 +33,6 @@ pub(super) async fn query(
     headers: HeaderMap,
     params: Params,
 ) -> Result {
-    let expr = params.query()?;
     let time = params.time("time", now_ns())?;
     let qp = QueryParams {
         start_ns: time,
@@ -46,7 +42,7 @@ pub(super) async fn query(
         direction: params.direction()?,
         instant: true,
     };
-    run(&engine, &expr, &qp, categorize(&headers)).await
+    run(&engine, &params, &qp, &headers).await
 }
 
 pub(super) async fn query_range(
@@ -54,7 +50,6 @@ pub(super) async fn query_range(
     headers: HeaderMap,
     params: Params,
 ) -> Result {
-    let expr = params.query()?;
     let range = params.range(now_ns())?;
     let qp = QueryParams {
         start_ns: range.start_ns,
@@ -64,12 +59,16 @@ pub(super) async fn query_range(
         direction: params.direction()?,
         instant: false,
     };
-    run(&engine, &expr, &qp, categorize(&headers)).await
+    run(&engine, &params, &qp, &headers).await
 }
 
-async fn run(engine: &Engine, expr: &Expr, qp: &QueryParams, categorize: bool) -> Result {
+/// Runs the `query` parameter.
+#[tracing::instrument(level = "info", skip_all, fields(query = params.get("query"), instant = qp.instant))]
+async fn run(engine: &Engine, params: &Params, qp: &QueryParams, headers: &HeaderMap) -> Result {
+    let expr = params.query()?;
     let started = Instant::now();
-    let result = engine.query(expr, qp).await?;
+    let result = engine.query(&expr, qp).await?;
+    let categorize = categorize(headers);
     Ok(response::query(&result, qp.direction, categorize, started.elapsed()).into_response())
 }
 
@@ -159,56 +158,6 @@ fn count_f64(n: u64) -> f64 {
     n as f64
 }
 
-/// Like `volume` per `step`: `sum by (<selector labels>) (bytes_over_time(<selector> [step]))`,
-/// keeping the `limit` largest series.
-pub(super) async fn volume_range(State(engine): State<Engine>, params: Params) -> Result {
-    let selector = params.log_query()?.selector;
-    let range = params.range(now_ns())?;
-    let step = params.step(range, engine.limits.max_points)?;
-    let limit = params.positive("limit", DEFAULT_LIMIT)?;
-
-    let mut by: Vec<String> = Vec::new();
-    for m in &selector {
-        if !by.contains(&m.name) {
-            by.push(m.name.clone());
-        }
-    }
-    let expr = Expr::Sample(SampleExpr::Vector(VectorAgg {
-        op: VectorOp::Sum,
-        grouping: Some(Grouping {
-            without: false,
-            labels: by,
-        }),
-        inner: Box::new(SampleExpr::Range(RangeAgg {
-            op: RangeOp::BytesOverTime,
-            log: LogExpr {
-                selector,
-                pipeline: Vec::new(),
-            },
-            unwrap: None,
-            range: step,
-            offset: None,
-            grouping: None,
-        })),
-    }));
-    let qp = QueryParams {
-        start_ns: range.start_ns,
-        end_ns: range.end_ns,
-        step,
-        limit,
-        direction: Direction::Backward,
-        instant: false,
-    };
-    let started = Instant::now();
-    let mut result = engine.query(&expr, &qp).await?;
-    if let QueryResult::Matrix(series) = &mut result {
-        let total = |s: &Series| s.points.iter().map(|p| p.1).sum::<f64>();
-        series.sort_by(|a, b| total(b).total_cmp(&total(a)));
-        series.truncate(limit);
-    }
-    Ok(response::query(&result, Direction::Backward, false, started.elapsed()).into_response())
-}
-
 /// `query` may be empty: then all streams count.
 pub(super) async fn detected_labels(State(engine): State<Engine>, params: Params) -> Result {
     let selector = params.selector()?.unwrap_or_default();
@@ -270,20 +219,4 @@ pub(super) async fn drilldown_limits(State(engine): State<Engine>) -> Response {
         "version": LOKI_VERSION,
     }))
     .into_response()
-}
-
-pub(super) async fn buildinfo() -> Response {
-    Json(json!({
-        "version": LOKI_VERSION,
-        "revision": concat!(env!("CARGO_PKG_NAME"), "-", env!("CARGO_PKG_VERSION")),
-        "branch": "",
-        "buildUser": "",
-        "buildDate": "",
-        "goVersion": "",
-    }))
-    .into_response()
-}
-
-pub(super) async fn format_query(params: Params) -> Result {
-    Ok(success(params.query()?.to_string()).into_response())
 }

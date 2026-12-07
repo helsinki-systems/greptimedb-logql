@@ -34,10 +34,6 @@ pub fn router(engine: Engine) -> Router {
         .route("/index/stats", get(h::index_stats).post(h::index_stats))
         .route("/index/volume", get(h::volume).post(h::volume))
         .route(
-            "/index/volume_range",
-            get(h::volume_range).post(h::volume_range),
-        )
-        .route(
             "/detected_labels",
             get(h::detected_labels).post(h::detected_labels),
         )
@@ -51,8 +47,6 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/patterns", get(h::patterns).post(h::patterns))
         .route("/drilldown-limits", get(h::drilldown_limits))
-        .route("/status/buildinfo", get(h::buildinfo))
-        .route("/format_query", get(h::format_query).post(h::format_query))
         .merge(
             Router::new()
                 .route("/tail", get(tail::tail))
@@ -177,34 +171,17 @@ mod tests {
                 "version": "3.6.0",
             })
         );
-        assert_eq!(
-            get_json("/loki/api/v1/status/buildinfo").await["version"],
-            "3.6.0"
-        );
     }
 
     #[tokio::test]
-    async fn format_query() {
-        let got =
-            get_json("/loki/api/v1/format_query?query=sum%20by(a)(rate({a=%22b%22}|=%22x%22[1m]))")
-                .await;
-        assert_eq!(
-            got,
-            json!({"status": "success", "data": "sum by (a) (rate({a=\"b\"} |= \"x\" [1m]))"})
-        );
-
-        // Form bodies work like query strings.
-        let req = Request::post("/loki/api/v1/format_query")
+    async fn form_bodies_work_like_query_strings() {
+        let req = Request::post("/loki/api/v1/query")
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from("query=%7Ba%3D%22b%22%7D"))
+            .body(Body::from("query=%7Ba%3D"))
             .unwrap();
-        assert_eq!(
-            send(req).await,
-            (
-                StatusCode::OK,
-                r#"{"status":"success","data":"{a=\"b\"}"}"#.into()
-            )
-        );
+        let (status, body) = send(req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.starts_with("parse error at 3"), "{body}");
     }
 
     #[tokio::test]
@@ -262,10 +239,6 @@ mod tests {
                 "/loki/api/v1/index/volume?query=count_over_time({a=\"b\"}[1m])",
                 "expected a log query",
             ),
-            (
-                "/loki/api/v1/index/volume_range?query={a=\"b\"}&step=x",
-                r#"invalid parameter "step""#,
-            ),
             ("/loki/api/v1/detected_labels?query=}", "parse error"),
             ("/loki/api/v1/detected_fields", "parse error"),
             (
@@ -276,7 +249,6 @@ mod tests {
                 "/loki/api/v1/patterns?query={a=\"b\"}&step=x",
                 r#"invalid parameter "step""#,
             ),
-            ("/loki/api/v1/format_query?query=rate(", "parse error"),
             (
                 "/loki/api/v1/tail?query=count_over_time({a=\"b\"}[1m])",
                 "expected a log query",

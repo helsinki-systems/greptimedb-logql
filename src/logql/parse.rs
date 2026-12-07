@@ -64,7 +64,7 @@ pub fn parse_selector(input: &str) -> Result<Vec<Matcher>> {
 }
 
 /// Binding strength of binary operators, as in Prometheus.
-pub(super) fn precedence(op: BinaryOp) -> u8 {
+fn precedence(op: BinaryOp) -> u8 {
     match op {
         BinaryOp::Or => 1,
         BinaryOp::And | BinaryOp::Unless => 2,

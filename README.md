@@ -110,9 +110,9 @@ cargo clippy --all-targets --features otel
 ## Supported LogQL
 
 **Endpoints** (under `/loki/api/v1/`): `query`, `query_range`, `labels`, `label/<name>/values`,
-`series`, `index/stats`, `index/volume`, `index/volume_range`, `detected_labels`,
-`detected_fields`, `detected_field/<name>/values`, `patterns`, `drilldown-limits`,
-`status/buildinfo`, `format_query`, `tail` (websocket, for Explore's Live mode), plus `/ready`.
+`series`, `index/stats`, `index/volume`, `detected_labels`, `detected_fields`,
+`detected_field/<name>/values`, `patterns`, `drilldown-limits`, `tail` (websocket, for Explore's
+Live mode), plus `/ready`.
 Responses honour `X-Loki-Response-Encoding-Flags: categorize-labels`.
 [docs/grafana-loki-api.md](docs/grafana-loki-api.md) describes what Grafana and Drilldown need
 from each.

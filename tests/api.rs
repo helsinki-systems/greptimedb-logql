@@ -310,21 +310,6 @@ async fn volume() {
             {"metric": {"service_name": "web"}, "value": [end, "82"]},
         ])
     );
-
-    let times = range(0, 120);
-    let params = all_time(
-        &[("query", r#"{service_name=~".+"}"#), ("step", "60")],
-        &times,
-    );
-    let body = get(&app, "index/volume_range", &params, false).await;
-    assert_eq!(body["data"]["resultType"], "matrix");
-    assert_eq!(
-        sorted_by_metric(&body["data"]["result"]),
-        [
-            json!({"metric": {"service_name": "api"}, "values": [[T0_S + 60, "94"], [T0_S + 120, "45"]]}),
-            json!({"metric": {"service_name": "web"}, "values": [[T0_S + 60, "42"], [T0_S + 120, "40"]]}),
-        ]
-    );
 }
 
 #[tokio::test]
