@@ -446,6 +446,54 @@ async fn log_queries() {
 }
 
 #[tokio::test]
+async fn parsed_labels_fill_empty_label_columns() {
+    let Some(cfg) = config("parsed") else { return };
+    // `level` is a column because of `app="y"`; for `app="x"` it is empty and comes from the line.
+    push(
+        &cfg,
+        json!([
+            {"stream": {"app": "x"}, "values": [
+                [ts(1), r#"{"level":"error","msg":"a"}"#],
+                [ts(2), "level=error msg=c"],
+            ]},
+            {"stream": {"app": "y", "level": "info"}, "values": [[ts(3), r#"{"level":"error"}"#]]},
+        ]),
+    )
+    .await;
+    let e = engine(&cfg, Limits::default());
+    let got = |q: &'static str| {
+        let e = e.clone();
+        async move { lines(&e, q, Direction::Forward, 100).await }
+    };
+    assert_eq!(
+        texts(&got(r#"{app="x"} | json | level="error""#).await),
+        [r#"{"level":"error","msg":"a"}"#]
+    );
+    assert_eq!(
+        texts(&got(r#"{app="x"} | logfmt | level="error""#).await),
+        ["level=error msg=c"]
+    );
+    assert_eq!(
+        texts(&got(r#"{app="x"} | json | level="""#).await),
+        ["level=error msg=c"]
+    );
+    // The stream label wins over the parsed one (which becomes `level_extracted`).
+    assert_eq!(
+        texts(&got(r#"{app=~"x|y"} | json | level="info""#).await),
+        [r#"{"level":"error"}"#]
+    );
+    assert_eq!(
+        vector(
+            &e,
+            r#"sum(count_over_time({app="x"} | json | level="error" [1h]))"#,
+            3600
+        )
+        .await,
+        [(Labels::new(), 1.0)]
+    );
+}
+
+#[tokio::test]
 async fn pages_through_many_lines() {
     let Some(cfg) = config("pages") else { return };
     let values = |odd: i64| -> Vec<Value> {

@@ -27,12 +27,11 @@ pub struct Pushdown {
 ///   against `""` (Loki: missing label == empty) and fold to TRUE (dropped) or `FALSE`.
 /// - Line filters (`|=`, `!=`, `|~`, `!~`) are pushed unless `line_format`/`decolorize`
 ///   changed the line before them. Pattern filters (`|>`, `!>`) stay.
-/// - Label filters made only of string matchers (with `and`/`or`) over label columns or
-///   `detected_level` are pushed unless an earlier `label_format`/`drop`/`keep` touches one
-///   of their labels. Parsers don't block: in Loki, extracted labels that clash with stream
-///   labels get an `_extracted` suffix.
-/// - With a structured metadata column, string matchers on other labels compare the metadata
-///   value, as long as no parser ran before (it could have set the label instead).
+/// - Label filters made only of string matchers (with `and`/`or`) over label columns,
+///   `detected_level` or structured metadata are pushed unless an earlier
+///   `label_format`/`drop`/`keep` touches one of their labels. After a parser only
+///   `detected_level` is pushed: the parser sets the labels a stream lacks, and the column of
+///   such a stream is empty.
 /// - `drop __error__, __error_details__` is dropped while no earlier stage could set an error.
 ///
 /// Pushing filters ahead of other stages is safe: filters commute with stages that don't
@@ -199,7 +198,7 @@ fn line_filter(
 }
 
 /// `None` if the filter needs something SQL doesn't have (numbers, parsed labels, errors).
-/// `parsed`: a parser ran before the filter.
+/// `parsed`: a parser ran before the filter, so labels may come from the line.
 fn label_filter(
     schema: &Schema,
     filter: &LabelFilter,
@@ -211,7 +210,7 @@ fn label_filter(
     Ok(match filter {
         LabelFilter::And(a, b) => both(a, b)?.map(|(a, b)| a.and(b)),
         LabelFilter::Or(a, b) => both(a, b)?.map(|(a, b)| a.or(b)),
-        LabelFilter::Matcher(m) if schema.is_label(&m.name) => {
+        LabelFilter::Matcher(m) if !parsed && schema.is_label(&m.name) => {
             Some(column_matcher(&quote_ident(&m.name), true, m)?)
         }
         LabelFilter::Matcher(m) if m.name == level::LABEL => Some(column_matcher(
@@ -367,24 +366,18 @@ mod tests {
         };
         let p = pushdown(&s, &log).unwrap();
         assert_eq!(
-            p.conditions[..3],
+            p.conditions[..2],
             [
                 r#""job" = 'a'"#.to_owned(),
                 r#"contains("line", 'x') OR contains("line", 'y')"#.to_owned(),
-                r#""level" = 'info'"#.to_owned(),
             ]
         );
-        assert!(p.conditions[3].ends_with(" <> ''"));
-        assert_eq!(p.conditions[4], r#""line" !~ '(\d)'"#);
+        assert!(p.conditions[2].ends_with(" <> ''"));
+        assert_eq!(p.conditions[3], r#""line" !~ '(\d)'"#);
+        // `level` after `json` may come from the line.
         assert_eq!(
             p.remaining,
-            [
-                log.pipeline[1].clone(),
-                log.pipeline[2].clone(),
-                log.pipeline[5].clone(),
-                log.pipeline[7].clone(),
-                log.pipeline[8].clone(),
-            ]
+            [1, 2, 3, 5, 7, 8].map(|i| log.pipeline[i].clone())
         );
     }
 
@@ -415,7 +408,7 @@ mod tests {
         assert!(!blocked(Stage::Drop(vec![LabelSelector::Name(
             "__error__".into()
         )])));
-        assert!(!blocked(Stage::Parser(Parser::Unpack)));
+        assert!(blocked(Stage::Parser(Parser::Unpack)));
     }
 
     #[test]
