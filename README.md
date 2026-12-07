@@ -134,7 +134,9 @@ Everything else runs in-process on the fetched rows, bounded by `--max-scan-rows
 - Log lines sharing a timestamp across a page boundary of the in-process scan may repeat or be
   skipped.
 - Templates (`line_format`, `label_format`) support a subset of Go templates (no `range`, `with`,
-  variables); unsupported syntax is rejected when the query is parsed.
+  variables); unsupported syntax is rejected when the query is parsed. Rendered output is capped
+  at 1 MiB per line.
+- Queries nested deeper than 64 levels (parentheses, `and`/`or` and operator chains) are rejected.
 
 ## License
 
