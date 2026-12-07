@@ -1,13 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use greptime_logql::{
-    api,
-    config::Args,
-    engine::Engine,
-    greptime::{Client, SchemaCache},
-    telemetry,
-};
+use greptime_logql::{api, config::Args, engine::Engine, telemetry};
 use tokio::signal::unix::{SignalKind, signal};
 use tower_http::compression::CompressionLayer;
 
@@ -34,9 +28,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    let client = Client::new(&args.greptime)?;
-    let schema = SchemaCache::new(client.clone(), args.greptime);
-    let app = api::router(Engine::new(client, schema, args.limits))
+    let app = api::router(Engine::new(&args.greptime, args.limits)?)
         .layer(telemetry::trace_layer())
         .layer(CompressionLayer::new());
 

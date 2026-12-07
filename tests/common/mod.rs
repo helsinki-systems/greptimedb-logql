@@ -3,11 +3,7 @@
 
 use std::time::Duration;
 
-use greptime_logql::{
-    config::{GreptimeConfig, Limits},
-    engine::{Engine, line::Labels},
-    greptime::{Client, SchemaCache},
-};
+use greptime_logql::{config::GreptimeConfig, engine::line::Labels};
 use serde_json::{Value, json};
 
 pub(crate) const SEC: i64 = 1_000_000_000;
@@ -63,13 +59,4 @@ pub(crate) async fn push(cfg: &GreptimeConfig, streams: Value) {
         "push failed: {}",
         resp.text().await.unwrap()
     );
-}
-
-pub(crate) fn engine(cfg: &GreptimeConfig, limits: Limits) -> Engine {
-    let client = Client::new(cfg).unwrap();
-    Engine::new(
-        client.clone(),
-        SchemaCache::new(client, cfg.clone()),
-        limits,
-    )
 }

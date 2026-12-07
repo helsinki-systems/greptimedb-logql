@@ -21,7 +21,7 @@ use std::time::Duration;
 use futures_util::future::try_join_all;
 
 use crate::{
-    config::Limits,
+    config::{GreptimeConfig, Limits},
     greptime::{self, Client, Schema, SchemaCache},
     logql::ast::{Expr, LogExpr, Matcher, SampleExpr},
 };
@@ -40,13 +40,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    #[must_use]
-    pub fn new(client: Client, schema: SchemaCache, limits: Limits) -> Self {
-        Self {
+    pub fn new(cfg: &GreptimeConfig, limits: Limits) -> Result<Self, greptime::Error> {
+        let client = Client::new(cfg)?;
+        Ok(Self {
+            schema: SchemaCache::new(client.clone(), cfg.clone()),
             client,
-            schema,
             limits,
-        }
+        })
     }
 
     /// Checks `range`, then runs `f` on the table's schema; `T::default()` while the table

@@ -7,7 +7,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{SEC, T0, config, engine, labels, push, ts};
+use common::{SEC, T0, config, labels, push, ts};
 use greptime_logql::{
     config::Limits,
     engine::{
@@ -55,7 +55,7 @@ async fn drilldown(name: &str, limits: Limits) -> Option<Engine> {
         ]),
     )
     .await;
-    Some(engine(&cfg, limits))
+    Some(Engine::new(&cfg, limits).unwrap())
 }
 
 fn range_params(start_s: i64, end_s: i64, step_s: u64) -> QueryParams {
@@ -390,7 +390,7 @@ async fn parsed_labels_fill_empty_label_columns() {
         ]),
     )
     .await;
-    let e = engine(&cfg, Limits::default());
+    let e = Engine::new(&cfg, Limits::default()).unwrap();
     let got = |q: &'static str| {
         let e = e.clone();
         async move { lines(&e, q, Direction::Forward, 100).await }
@@ -437,13 +437,11 @@ async fn pages_through_many_lines() {
             .collect()
     };
     push(&cfg, json!([{"stream": {"job": "a"}, "values": values(0)}, {"stream": {"job": "b"}, "values": values(1)}])).await;
-    let e = engine(
-        &cfg,
-        Limits {
-            max_entries: 20_000,
-            ..Limits::default()
-        },
-    );
+    let limits = Limits {
+        max_entries: 20_000,
+        ..Limits::default()
+    };
+    let e = Engine::new(&cfg, limits).unwrap();
     for direction in [Direction::Forward, Direction::Backward] {
         // `decolorize` runs in Rust, so lines come in pages.
         let got = lines(&e, "{} | decolorize", direction, 20_000).await;
@@ -528,7 +526,7 @@ async fn unaligned_steps_on_second_table() {
         ))
         .await
         .unwrap();
-    let e = engine(&cfg, Limits::default());
+    let e = Engine::new(&cfg, Limits::default()).unwrap();
     // Evaluated at 60s, 120.5s and 181s: windows (0, 60], (60.5, 120.5], (121, 181].
     let params = QueryParams {
         step: Duration::from_millis(60_500),
@@ -670,7 +668,7 @@ async fn limits() {
 #[tokio::test]
 async fn health_check_and_missing_table() {
     let Some(cfg) = config("missing") else { return };
-    let e = engine(&cfg, Limits::default());
+    let e = Engine::new(&cfg, Limits::default()).unwrap();
     let health = QueryParams {
         start_ns: 4_000_000_000 * SEC,
         end_ns: 4_000_000_000 * SEC,

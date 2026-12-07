@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{GreptimeConfig, Limits},
-        greptime::{self, Client, SchemaCache},
+        greptime,
     };
 
     /// An engine pointing at nothing; the requests below never reach GreptimeDB.
@@ -119,12 +119,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             schema_refresh: Duration::from_secs(60),
         };
-        let client = Client::new(&cfg).unwrap();
-        router(Engine::new(
-            client.clone(),
-            SchemaCache::new(client, cfg),
-            Limits::default(),
-        ))
+        router(Engine::new(&cfg, Limits::default()).unwrap())
     }
 
     async fn send(req: Request<Body>) -> (StatusCode, String) {

@@ -15,6 +15,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use greptime_logql::{
     api,
     config::{GreptimeConfig, Limits},
+    engine::Engine,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -38,7 +39,7 @@ async fn serve(name: &str) -> Option<(SocketAddr, GreptimeConfig)> {
         tail_poll_interval: Duration::from_millis(100),
         ..Limits::default()
     };
-    let app = api::router(common::engine(&cfg, limits));
+    let app = api::router(Engine::new(&cfg, limits).unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
