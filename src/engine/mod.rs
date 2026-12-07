@@ -133,7 +133,7 @@ impl Engine {
     /// accepts. Live tailing uses it to skip lines it sent already.
     pub async fn lines(
         &self,
-        query: &Prepared<'_>,
+        query: &Prepared,
         range: TimeRange,
         direction: Direction,
         limit: usize,

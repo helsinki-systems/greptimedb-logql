@@ -98,17 +98,17 @@ impl<'a> Scan<'a> {
 /// A log query compiled once, before anything runs: an invalid regex or template fails here.
 /// Live tailing reuses it for every poll.
 #[derive(Debug)]
-pub struct Prepared<'a> {
-    pub(crate) log: &'a LogExpr,
+pub struct Prepared {
+    pub(crate) log: LogExpr,
     pub(crate) selector: Vec<LabelMatcher>,
     /// All stages; [`sql::pushdown`] tells which still need to run
     pub(crate) pipeline: Pipeline,
 }
 
-impl<'a> Prepared<'a> {
-    pub fn new(log: &'a LogExpr) -> Result<Self, QueryError> {
+impl Prepared {
+    pub fn new(log: &LogExpr) -> Result<Self, QueryError> {
         Ok(Self {
-            log,
+            log: log.clone(),
             selector: matcher::compile(&log.selector)?,
             pipeline: Pipeline::new(&log.pipeline)
                 .map_err(|e| QueryError::BadRequest(e.to_string()))?,
@@ -121,7 +121,7 @@ impl<'a> Prepared<'a> {
 pub(super) async fn select(
     engine: &Engine,
     schema: &Schema,
-    query: &Prepared<'_>,
+    query: &Prepared,
     range: TimeRange,
     direction: Direction,
     limit: usize,
@@ -174,7 +174,7 @@ pub(super) async fn select(
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,
-    query: &Prepared<'_>,
+    query: &Prepared,
     params: &QueryParams,
 ) -> Result<Vec<Stream>, QueryError> {
     let range = if params.instant {

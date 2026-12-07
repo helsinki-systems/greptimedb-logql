@@ -33,12 +33,11 @@ use super::{
 };
 use crate::{
     engine::{Direction, Engine, Entry, Prepared, TimeRange, line::LogLine},
-    logql::ast::LogExpr,
+    units::NANOS_PER_SEC,
 };
 
-const SEC_NS: i64 = 1_000_000_000;
 /// How long after its timestamp a line may arrive and still be sent.
-const LATE_NS: i64 = 10 * SEC_NS;
+const LATE_NS: i64 = 10 * NANOS_PER_SEC;
 /// Loki's limit for `delay_for`, in seconds.
 const MAX_DELAY_FOR: i64 = 5;
 /// Websocket close reasons are capped at 123 bytes.
@@ -68,10 +67,10 @@ pub(super) async fn tail(
     headers: HeaderMap,
     params: Params,
 ) -> Result<Response, ApiError> {
-    let log = params.log_query()?;
+    let query = Prepared::new(&params.log_query()?)?;
     let limit = limit(&tails.engine, &params)?;
     let now = now_ns();
-    let start_ns = params.time("start", now.saturating_sub(3600 * SEC_NS))?;
+    let start_ns = params.time("start", now.saturating_sub(3600 * NANOS_PER_SEC))?;
     let delay_ns = match params.get("delay_for") {
         None => 0,
         Some(v) => match v.parse::<i64>() {
@@ -80,7 +79,7 @@ pub(super) async fn tail(
                     "delay_for can't be greater than {MAX_DELAY_FOR}"
                 )));
             }
-            Ok(secs) if secs >= 0 => secs * SEC_NS,
+            Ok(secs) if secs >= 0 => secs * NANOS_PER_SEC,
             _ => {
                 return Err(ApiError::BadRequest(format!(
                     "invalid parameter \"delay_for\": cannot parse {v:?} as a number of seconds"
@@ -93,13 +92,13 @@ pub(super) async fn tail(
         Err(rejection) => return Ok(rejection.into_response()),
     };
     let categorize = categorize(&headers);
-    let query = params.get("query").unwrap_or_default().to_owned();
+    let raw = params.get("query").unwrap_or_default().to_owned();
     // Taken before the upgrade so the count is exact; refused tails get a close frame like Loki.
     let permit = Arc::clone(&tails.slots).try_acquire_owned().ok();
     Ok(ws.on_upgrade(move |mut socket| async move {
         let tail = Tail {
             engine: &tails.engine,
-            log: &log,
+            query: &query,
             limit,
             start_ns,
             delay_ns,
@@ -107,9 +106,9 @@ pub(super) async fn tail(
         };
         let result = match permit {
             Some(_permit) => {
-                tracing::info!(query, "tail started");
+                tracing::info!(query = raw, "tail started");
                 let result = tail.run(&mut socket).await;
-                tracing::info!(query, "tail ended");
+                tracing::info!(query = raw, "tail ended");
                 result
             }
             None => Err(format!(
@@ -118,10 +117,10 @@ pub(super) async fn tail(
             )),
         };
         if let Err(reason) = result {
-            tracing::warn!(query, "tail failed: {reason}");
+            tracing::warn!(query = raw, "tail failed: {reason}");
             let frame = CloseFrame {
                 code: close_code::ERROR,
-                reason: truncate(&reason, MAX_REASON).into(),
+                reason: reason[..reason.floor_char_boundary(MAX_REASON)].into(),
             };
             // The client may be gone already.
             let _ = socket.send(Message::Close(Some(frame))).await;
@@ -131,7 +130,7 @@ pub(super) async fn tail(
 
 struct Tail<'a> {
     engine: &'a Engine,
-    log: &'a LogExpr,
+    query: &'a Prepared,
     limit: usize,
     start_ns: i64,
     delay_ns: i64,
@@ -142,7 +141,6 @@ impl Tail<'_> {
     /// Sends the newest `limit` lines since `start`, then polls for new ones until the client
     /// leaves. `Err` is the reason to close the socket with.
     async fn run(&self, socket: &mut WebSocket) -> Result<(), String> {
-        let query = Prepared::new(self.log).map_err(|e| e.to_string())?;
         let mut window = Window::new(self.start_ns);
         let to_ns = now_ns().saturating_sub(self.delay_ns);
         let range = TimeRange {
@@ -151,7 +149,7 @@ impl Tail<'_> {
         };
         let mut history = self
             .engine
-            .lines(&query, range, Direction::Backward, self.limit, |l| {
+            .lines(self.query, range, Direction::Backward, self.limit, |l| {
                 window.is_new(l)
             })
             .await
@@ -180,7 +178,7 @@ impl Tail<'_> {
                     let range = window.range(now_ns().saturating_sub(self.delay_ns));
                     let lines = self
                         .engine
-                        .lines(&query, range, Direction::Forward, max_entries, |l| {
+                        .lines(self.query, range, Direction::Forward, max_entries, |l| {
                             window.is_new(l)
                         })
                         .await
@@ -302,22 +300,13 @@ impl Window {
     }
 }
 
-/// `s` cut to at most `max` bytes, on a char boundary.
-fn truncate(s: &str, max: usize) -> &str {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn line(ts_s: i64, text: &str) -> LogLine {
         LogLine {
-            ts_ns: ts_s * SEC_NS,
+            ts_ns: ts_s * NANOS_PER_SEC,
             line: text.into(),
             stream: [("job".to_owned(), "a".to_owned())].into(),
             ..LogLine::default()
@@ -326,7 +315,7 @@ mod tests {
 
     /// Polls `lines` (what the database holds in the range) at `to_s`; returns what's new.
     fn poll<'a>(w: &mut Window, to_s: i64, lines: &[&'a LogLine]) -> (TimeRange, Vec<&'a str>) {
-        let range = w.range(to_s * SEC_NS);
+        let range = w.range(to_s * NANOS_PER_SEC);
         let new = lines
             .iter()
             .filter(|l| (range.start_ns..range.end_ns).contains(&l.ts_ns))
@@ -340,7 +329,7 @@ mod tests {
     #[test]
     fn late_lines_are_sent_once() {
         let mut w = Window::new(0);
-        w.sent_history(100 * SEC_NS, None);
+        w.sent_history(100 * NANOS_PER_SEC, None);
         let (a, b, late, c) = (
             line(100, "a"),
             line(101, "b"),
@@ -349,7 +338,10 @@ mod tests {
         );
 
         let (range, new) = poll(&mut w, 102, &[&a, &b]);
-        assert_eq!((range.start_ns, range.end_ns), (92 * SEC_NS, 102 * SEC_NS));
+        assert_eq!(
+            (range.start_ns, range.end_ns),
+            (92 * NANOS_PER_SEC, 102 * NANOS_PER_SEC)
+        );
         assert_eq!(new, ["a", "b"]);
         // `late` shows up after `b` was sent, but still within the window.
         assert_eq!(poll(&mut w, 103, &[&late, &a, &b]).1, ["late"]);
@@ -372,25 +364,25 @@ mod tests {
     fn ranges() {
         // A cut-off history moves the start past its oldest line.
         let mut w = Window::new(0);
-        w.sent_history(100 * SEC_NS, Some(95 * SEC_NS));
-        assert_eq!(w.range(101 * SEC_NS).start_ns, 95 * SEC_NS + 1);
+        w.sent_history(100 * NANOS_PER_SEC, Some(95 * NANOS_PER_SEC));
+        assert_eq!(
+            w.range(101 * NANOS_PER_SEC).start_ns,
+            95 * NANOS_PER_SEC + 1
+        );
 
         // After a long gap the range still starts where the last poll ended...
         let mut w = Window::new(0);
-        w.sent_history(100 * SEC_NS, None);
-        assert_eq!(w.range(130 * SEC_NS).start_ns, 100 * SEC_NS);
+        w.sent_history(100 * NANOS_PER_SEC, None);
+        assert_eq!(w.range(130 * NANOS_PER_SEC).start_ns, 100 * NANOS_PER_SEC);
         // ...or at the last line of a poll that hit the limit.
-        let range = w.range(131 * SEC_NS);
-        w.polled(range, Some(105 * SEC_NS));
-        assert_eq!(w.range(140 * SEC_NS).start_ns, 105 * SEC_NS);
+        let range = w.range(131 * NANOS_PER_SEC);
+        w.polled(range, Some(105 * NANOS_PER_SEC));
+        assert_eq!(w.range(140 * NANOS_PER_SEC).start_ns, 105 * NANOS_PER_SEC);
         // A clock going back doesn't move the start back.
-        let range = w.range(50 * SEC_NS);
-        assert_eq!((range.start_ns, range.end_ns), (105 * SEC_NS, 105 * SEC_NS));
-    }
-
-    #[test]
-    fn truncates_on_char_boundary() {
-        assert_eq!(truncate("abc", 5), "abc");
-        assert_eq!(truncate("aé", 2), "a");
+        let range = w.range(50 * NANOS_PER_SEC);
+        assert_eq!(
+            (range.start_ns, range.end_ns),
+            (105 * NANOS_PER_SEC, 105 * NANOS_PER_SEC)
+        );
     }
 }

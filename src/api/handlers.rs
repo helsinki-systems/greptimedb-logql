@@ -54,7 +54,7 @@ pub(super) async fn query_range(
     let qp = QueryParams {
         start_ns: range.start_ns,
         end_ns: range.end_ns,
-        step: params.step(range, engine.limits.max_points)?,
+        step: params.step(range)?,
         limit: limit(&engine, &params)?,
         direction: params.direction()?,
         instant: false,
@@ -197,7 +197,7 @@ pub(super) async fn detected_field_values(
 pub(super) async fn patterns(State(engine): State<Engine>, params: Params) -> Result {
     let log = params.log_query()?;
     let range = params.range(now_ns())?;
-    let step = params.step(range, engine.limits.max_points)?;
+    let step = params.step(range)?;
     let patterns = engine.patterns(&log, range, step).await?;
     let data: Vec<_> = patterns
         .iter()

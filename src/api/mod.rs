@@ -195,7 +195,7 @@ mod tests {
             ),
             (
                 "/loki/api/v1/query_range?query={a=\"b\"}&start=20&end=10",
-                "end timestamp must not be before",
+                "end must not be before start",
             ),
             (
                 "/loki/api/v1/query_range?query={a=\"b\"}&start=-9223372036854775807&end=9223372036854775807&step=100y",
@@ -206,12 +206,12 @@ mod tests {
                 "range plus offset",
             ),
             (
-                "/loki/api/v1/query_range?query={a=\"b\"}&step=1ms",
-                "maximum resolution of 11000",
+                "/loki/api/v1/query_range?query=rate({a=\"b\"}[1m])&step=1ms",
+                "more than the limit of 11000",
             ),
             (
-                "/loki/api/v1/query_range?query={a=\"b\"}&step=0",
-                "zero or negative",
+                "/loki/api/v1/query_range?query=rate({a=\"b\"}[1m])&step=0",
+                "step must be positive",
             ),
             (
                 "/loki/api/v1/query_range?query={a=\"b\"}&direction=sideways",
@@ -252,6 +252,10 @@ mod tests {
             (
                 "/loki/api/v1/tail?query=count_over_time({a=\"b\"}[1m])",
                 "expected a log query",
+            ),
+            (
+                "/loki/api/v1/tail?query={a=\"b\"} |~ \"(\"",
+                "regex parse error",
             ),
             (
                 "/loki/api/v1/tail?query={a=\"b\"}&delay_for=6",

@@ -13,14 +13,12 @@ use crate::{
     engine::{Direction, TimeRange},
     logql::{
         self,
-        ast::{Expr, Matcher, SampleExpr},
+        ast::{Expr, Matcher},
     },
+    units::{NANOS_PER_SEC, days_from_civil, prom_duration},
 };
 
-const NANOS_PER_SEC: i64 = 1_000_000_000;
 const HOUR_NS: i64 = 3600 * NANOS_PER_SEC;
-/// Latest accepted timestamp, early 2116. Half of i64 leaves room for ranges and offsets.
-const MAX_TIME_NS: i64 = i64::MAX / 2;
 
 /// Query string and, for form POSTs, body parameters (body first, like Go's `r.Form`).
 #[derive(Debug, Default)]
@@ -80,11 +78,7 @@ impl Params {
 
     /// The `query` parameter as a full LogQL query.
     pub(crate) fn query(&self) -> Result<Expr, ApiError> {
-        let expr = logql::parse(self.get("query").unwrap_or_default())?;
-        if let Expr::Sample(sample) = &expr {
-            check_windows(sample)?;
-        }
-        Ok(expr)
+        Ok(logql::parse(self.get("query").unwrap_or_default())?)
     }
 
     /// The `query` parameter as a log query.
@@ -101,15 +95,10 @@ impl Params {
             .transpose()
     }
 
-    /// `start`/`end`: end defaults to now, start to an hour before end.
+    /// `start`/`end`: end defaults to now, start to an hour before end. The engine checks them.
     pub(crate) fn range(&self, now_ns: i64) -> Result<TimeRange, ApiError> {
         let end_ns = self.time("end", now_ns)?;
         let start_ns = self.time("start", end_ns.saturating_sub(HOUR_NS))?;
-        if end_ns < start_ns {
-            return Err(ApiError::BadRequest(
-                "end timestamp must not be before or equal to start time".into(),
-            ));
-        }
         Ok(TimeRange { start_ns, end_ns })
     }
 
@@ -118,39 +107,18 @@ impl Params {
         let Some(v) = self.get(name) else {
             return Ok(default_ns);
         };
-        let ns = parse_timestamp(v)
-            .ok_or_else(|| invalid(name, &format!("cannot parse {v:?} to a valid timestamp")))?;
-        if !(0..=MAX_TIME_NS).contains(&ns) {
-            return Err(invalid(
-                name,
-                &format!("{v:?} is not between 1970 and 2116"),
-            ));
-        }
-        Ok(ns)
+        parse_timestamp(v)
+            .ok_or_else(|| invalid(name, &format!("cannot parse {v:?} to a valid timestamp")))
     }
 
-    /// `step`, defaulting to Loki's `max(floor(range/250), 1)` seconds. Rejects steps that would
-    /// give more than `max_points` points.
-    pub(crate) fn step(&self, range: TimeRange, max_points: usize) -> Result<Duration, ApiError> {
-        let range_ns = range.end_ns.saturating_sub(range.start_ns);
-        let step = match self.get("step") {
-            None => Duration::from_secs((range_ns / NANOS_PER_SEC / 250).max(1).unsigned_abs()),
-            Some(v) => parse_step(v).ok_or_else(|| {
-                invalid("step", &format!("cannot parse {v:?} to a valid duration"))
-            })?,
+    /// `step`, defaulting to Loki's `max(floor(range/250), 1)` seconds.
+    pub(crate) fn step(&self, range: TimeRange) -> Result<Duration, ApiError> {
+        let Some(v) = self.get("step") else {
+            let range_s = range.end_ns.saturating_sub(range.start_ns) / NANOS_PER_SEC;
+            return Ok(Duration::from_secs((range_s / 250).max(1).unsigned_abs()));
         };
-        if step.is_zero() {
-            return Err(ApiError::BadRequest(
-                "zero or negative query resolution step widths are not accepted. Try a positive integer".into(),
-            ));
-        }
-        let points = u128::from(range_ns.unsigned_abs()) / step.as_nanos();
-        if points > max_points as u128 {
-            return Err(ApiError::BadRequest(format!(
-                "exceeded maximum resolution of {max_points} points per timeseries. Try increasing the value of the step parameter"
-            )));
-        }
-        Ok(step)
+        parse_step(v)
+            .ok_or_else(|| invalid("step", &format!("cannot parse {v:?} to a valid duration")))
     }
 
     /// `direction`: `forward` or `backward` (default), any case.
@@ -181,25 +149,6 @@ impl Params {
             ))),
             Err(_) => Err(invalid(name, &format!("cannot parse {v:?} as an integer"))),
         }
-    }
-}
-
-/// Rejects a range plus offset over `MAX_TIME_NS`, so `start - offset - range` fits in i64.
-fn check_windows(expr: &SampleExpr) -> Result<(), ApiError> {
-    match expr {
-        SampleExpr::Range(r) => {
-            let window = r.range.checked_add(r.offset.unwrap_or_default());
-            if window.is_none_or(|w| w.as_nanos() > MAX_TIME_NS.unsigned_abs().into()) {
-                return Err(ApiError::BadRequest(
-                    "range plus offset must not exceed 146 years".into(),
-                ));
-            }
-            Ok(())
-        }
-        SampleExpr::Vector(v) => check_windows(&v.inner),
-        SampleExpr::LabelReplace(l) => check_windows(&l.inner),
-        SampleExpr::Binary(b) => check_windows(&b.lhs).and(check_windows(&b.rhs)),
-        SampleExpr::Literal(_) | SampleExpr::VectorLiteral(_) => Ok(()),
     }
 }
 
@@ -310,50 +259,12 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-/// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// Float seconds or a Prometheus duration like `1m30s`; `None` if invalid or negative.
 pub(crate) fn parse_step(v: &str) -> Option<Duration> {
     if let Ok(secs) = v.parse::<f64>() {
         return Duration::try_from_secs_f64(secs).ok();
     }
-    parse_prom_duration(v)
-}
-
-/// Prometheus' `model.ParseDuration`: units `y w d h m s ms`, each at most once, largest first.
-fn parse_prom_duration(v: &str) -> Option<Duration> {
-    const UNITS: [(&str, u64); 7] = [
-        ("y", 365 * 86_400_000),
-        ("w", 7 * 86_400_000),
-        ("d", 86_400_000),
-        ("h", 3_600_000),
-        ("m", 60_000),
-        ("s", 1000),
-        ("ms", 1),
-    ];
-    let mut rest = v;
-    let mut millis: u64 = 0;
-    let mut next_unit = 0;
-    while !rest.is_empty() {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let n: u64 = rest[..digits].parse().ok()?;
-        rest = &rest[digits..];
-        let unit_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-        let unit = &rest[..unit_len];
-        rest = &rest[unit_len..];
-        let i = next_unit + UNITS[next_unit..].iter().position(|(u, _)| *u == unit)?;
-        millis = millis.checked_add(n.checked_mul(UNITS[i].1)?)?;
-        next_unit = i + 1;
-    }
-    (!v.is_empty()).then(|| Duration::from_millis(millis))
+    prom_duration(v)
 }
 
 #[cfg(test)]
@@ -454,34 +365,20 @@ mod tests {
                 end_ns: SEC
             }
         );
-        assert!(range("start=2&end=1").is_err());
         assert!(range("start=x").is_err());
 
         let step = |q: &str, range_s: i64| {
             Params::from_query(q)
-                .step(
-                    TimeRange {
-                        start_ns: 0,
-                        end_ns: range_s * SEC,
-                    },
-                    11_000,
-                )
+                .step(TimeRange {
+                    start_ns: 0,
+                    end_ns: range_s * SEC,
+                })
                 .map_err(|e| e.to_string())
         };
         assert_eq!(step("", 3600), Ok(Duration::from_secs(14)));
         assert_eq!(step("", 60), Ok(Duration::from_secs(1)));
         assert_eq!(step("step=60000ms", 3600), Ok(Duration::from_secs(60)));
-        assert!(
-            step("step=0", 3600)
-                .unwrap_err()
-                .contains("zero or negative")
-        );
         assert!(step("step=-1", 3600).unwrap_err().contains("cannot parse"));
-        assert!(
-            step("step=1ms", 3600)
-                .unwrap_err()
-                .contains("maximum resolution")
-        );
     }
 
     #[test]

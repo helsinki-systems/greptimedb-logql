@@ -42,7 +42,7 @@ pub struct Pushdown {
 /// ahead of other stages is safe: filters commute with stages that don't change what they
 /// look at.
 #[must_use]
-pub fn pushdown(schema: &Schema, query: &Prepared<'_>) -> Pushdown {
+pub fn pushdown(schema: &Schema, query: &Prepared) -> Pushdown {
     let stages = &query.log.pipeline;
     let mut conditions = matchers(schema, &query.selector);
     let mut remaining: Vec<usize> = Vec::new();

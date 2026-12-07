@@ -26,7 +26,7 @@ use super::{
     logs::{self, Prepared},
     sql::{Direction, TimeRange},
 };
-use crate::greptime::Schema;
+use crate::{greptime::Schema, units::NANOS_PER_SEC};
 
 /// Newest lines clustered per request.
 const SAMPLE: usize = 10_000;
@@ -34,7 +34,6 @@ const SAMPLE: usize = 10_000;
 const MAX_PATTERNS: usize = 300;
 /// Smallest bucket, Loki's `TimeResolution`.
 const MIN_STEP: Duration = Duration::from_secs(10);
-const NANOS_PER_SEC: i64 = 1_000_000_000;
 
 // Drain settings: Loki's `DefaultConfig` and limits in `train`.
 const WILDCARD: &str = "<_>";
@@ -52,7 +51,7 @@ const ROOT: usize = 0;
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,
-    query: &Prepared<'_>,
+    query: &Prepared,
     range: TimeRange,
     step: Duration,
 ) -> Result<Vec<Pattern>, QueryError> {

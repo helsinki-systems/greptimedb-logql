@@ -39,7 +39,7 @@ pub(super) struct RangeQuery<'a> {
     r: &'a RangeAgg,
     /// The effective grouping, see `eval::range_aggs`
     grouping: Option<Grouping>,
-    log: Prepared<'a>,
+    log: Prepared,
     unwrapper: Option<Unwrapper>,
     window: Window,
 }

@@ -33,7 +33,7 @@ async fn fetch<T: Default>(
 async fn sample(
     engine: &Engine,
     schema: &Schema,
-    query: &Prepared<'_>,
+    query: &Prepared,
     range: TimeRange,
 ) -> Result<Vec<LogLine>, QueryError> {
     logs::select(
@@ -138,7 +138,7 @@ pub(super) async fn detected_labels(
 pub(super) async fn detected_fields(
     engine: &Engine,
     schema: &Schema,
-    query: &Prepared<'_>,
+    query: &Prepared,
     range: TimeRange,
     limit: usize,
 ) -> Result<Vec<FieldSummary>, QueryError> {
@@ -182,7 +182,7 @@ pub(super) async fn detected_field_values(
     engine: &Engine,
     schema: &Schema,
     name: &str,
-    query: &Prepared<'_>,
+    query: &Prepared,
     range: TimeRange,
     limit: usize,
 ) -> Result<Vec<String>, QueryError> {
