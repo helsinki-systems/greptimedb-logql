@@ -145,7 +145,7 @@ pub fn detect_fields(line: &LogLine) -> Vec<DetectedField> {
             {
                 add(
                     flatten_name(&[key]),
-                    value.replace('\u{fffd}', " "),
+                    json::clean_string(&value),
                     FieldParser::Logfmt,
                     Vec::new(),
                 );

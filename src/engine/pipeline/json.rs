@@ -36,7 +36,7 @@ impl Value<'_> {
 }
 
 /// Loki replaces invalid UTF-8 (decoded as U+FFFD) with spaces.
-fn clean_string(s: &str) -> String {
+pub(super) fn clean_string(s: &str) -> String {
     s.replace('\u{fffd}', " ")
 }
 

@@ -75,15 +75,6 @@ impl Pipeline {
         Ok(Self { stages })
     }
 
-    /// A pipeline of label filters only, e.g. the filters after `| unwrap`.
-    pub fn from_filters(filters: &[LabelFilter]) -> Result<Self, CompileError> {
-        let stages = filters
-            .iter()
-            .map(|f| Filter::new(f).map(Compiled::LabelFilter))
-            .collect::<Result<_, _>>()?;
-        Ok(Self { stages })
-    }
-
     /// Runs all stages; `false` means a filter dropped the line.
     pub fn process(&self, line: &mut LogLine) -> bool {
         self.stages.iter().all(|stage| stage.process(line))
@@ -634,14 +625,18 @@ pub fn unwrap_value(line: &LogLine, unwrap: &Unwrap) -> Option<Result<f64, Strin
 #[derive(Debug)]
 pub struct Unwrapper {
     unwrap: Unwrap,
-    post_filters: Pipeline,
+    post_filters: Vec<Filter>,
 }
 
 impl Unwrapper {
     pub fn new(unwrap: &Unwrap) -> Result<Self, CompileError> {
         Ok(Self {
             unwrap: unwrap.clone(),
-            post_filters: Pipeline::from_filters(&unwrap.post_filters)?,
+            post_filters: unwrap
+                .post_filters
+                .iter()
+                .map(Filter::new)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -656,8 +651,20 @@ impl Unwrapper {
                 0.0
             }
         };
-        self.post_filters.process(line).then_some(value)
+        self.post_filters
+            .iter()
+            .all(|f| f.process(line))
+            .then_some(value)
     }
+}
+
+/// Owned label pairs, as `Labels` or a `Vec`.
+#[cfg(test)]
+fn labels<T: FromIterator<(String, String)>>(pairs: &[(&str, &str)]) -> T {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
 }
 
 #[cfg(test)]

@@ -5,13 +5,6 @@ use std::time::Duration;
 use super::*;
 use crate::engine::line::Labels;
 
-fn labels(pairs: &[(&str, &str)]) -> Labels {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect()
-}
-
 fn line(text: &str) -> LogLine {
     LogLine {
         line: text.to_owned(),
@@ -36,13 +29,6 @@ fn matcher(name: &str, op: MatchOp, value: &str) -> Matcher {
         op,
         value: value.to_owned(),
     }
-}
-
-fn params(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect()
 }
 
 const ERR_LABELS: [&str; 2] = [ERROR, ERROR_DETAILS];
@@ -166,14 +152,16 @@ fn json_with_params() {
     for (label, path, want) in cases {
         let mut l = line(test_line);
         run(
-            &[Stage::Parser(Parser::Json(params(&[(label, path)])))],
+            &[Stage::Parser(Parser::Json(labels::<Vec<_>>(&[(
+                label, path,
+            )])))],
             &mut l,
         );
         assert_eq!(l.parsed, labels(want), "{path}");
     }
 
     // A stream label keeps its name.
-    let stage = Stage::Parser(Parser::Json(params(&[("id", "req.id")])));
+    let stage = Stage::Parser(Parser::Json(labels::<Vec<_>>(&[("id", "req.id")])));
     let mut l = with_stream(test_line, &[("id", "x")]);
     run(std::slice::from_ref(&stage), &mut l);
     assert_eq!(l.parsed, labels(&[("id_extracted", "r1")]));
@@ -186,7 +174,9 @@ fn json_with_params() {
     // The first of duplicate fields wins.
     let mut l = line(r#"{"svc":"first","svc":"second"}"#);
     run(
-        &[Stage::Parser(Parser::Json(params(&[("svc", "svc")])))],
+        &[Stage::Parser(Parser::Json(labels::<Vec<_>>(&[(
+            "svc", "svc",
+        )])))],
         &mut l,
     );
     assert_eq!(l.parsed, labels(&[("svc", "first")]));
@@ -198,7 +188,7 @@ fn logfmt() {
         Stage::Parser(Parser::Logfmt {
             strict,
             keep_empty,
-            params: params(p),
+            params: labels(p),
         })
     };
     // With stream label foo=bar where it matters.
@@ -364,7 +354,7 @@ fn numeric_label_filters() {
         op,
         value,
     };
-    let parsed_labels = labels(&[
+    let parsed_labels: Labels = labels(&[
         ("status", "502"),
         ("took", "1.5s"),
         ("size", "2KB"),
@@ -716,7 +706,7 @@ fn compile_errors() {
         Stage::Parser(Parser::Regexp("(a)(b)".to_owned())),
         Stage::Parser(Parser::Regexp("(?P<a".to_owned())),
         Stage::Parser(Parser::Pattern("<_> foo".to_owned())),
-        Stage::Parser(Parser::Json(params(&[("a", "b-c")]))),
+        Stage::Parser(Parser::Json(labels::<Vec<_>>(&[("a", "b-c")]))),
         Stage::LabelFilter(LabelFilter::Matcher(matcher("a", MatchOp::Re, "["))),
         Stage::LineFormat("{{ with .a }}x{{ end }}".to_owned()),
         Stage::Drop(vec![LabelSelector::Matcher(matcher(

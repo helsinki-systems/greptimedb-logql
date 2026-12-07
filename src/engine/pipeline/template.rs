@@ -1264,16 +1264,13 @@ pub(super) fn format_time(layout: &str, ns: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::line::Labels;
+    use crate::engine::pipeline::labels;
 
-    fn line(labels: &[(&str, &str)]) -> LogLine {
+    fn line(pairs: &[(&str, &str)]) -> LogLine {
         LogLine {
             ts_ns: 1_796_825_251_250_000_000,
             line: "a log line".to_owned(),
-            parsed: labels
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect::<Labels>(),
+            parsed: labels(pairs),
             ..LogLine::default()
         }
     }

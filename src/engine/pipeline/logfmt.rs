@@ -157,7 +157,7 @@ impl LogfmtParser {
             }
             if self.params.is_empty() {
                 if self.keep_empty || !value.is_empty() {
-                    set_extracted(line, key, value.replace('\u{fffd}', " "));
+                    set_extracted(line, key, json::clean_string(&value));
                 }
             } else {
                 self.set_param(line, &key, &value);
@@ -165,10 +165,7 @@ impl LogfmtParser {
         }
         // Every requested label exists afterwards, empty when the key is missing.
         for (label, _) in &self.params {
-            if !line.parsed.contains_key(label)
-                && !line.stream.contains_key(label)
-                && !line.metadata.contains_key(label)
-            {
+            if line.get(label).is_none() {
                 line.parsed.insert(label.clone(), String::new());
             }
         }
