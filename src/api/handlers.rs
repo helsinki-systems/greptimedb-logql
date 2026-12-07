@@ -74,14 +74,14 @@ async fn run(engine: &Engine, expr: &Expr, qp: &QueryParams, categorize: bool) -
 }
 
 /// `limit`, capped at the configured maximum instead of failing like Loki.
-fn limit(engine: &Engine, params: &Params) -> Result<usize> {
+pub(super) fn limit(engine: &Engine, params: &Params) -> Result<usize> {
     Ok(params
         .positive("limit", DEFAULT_LIMIT)?
         .min(engine.limits.max_entries))
 }
 
 /// Whether the client asked for `X-Loki-Response-Encoding-Flags: categorize-labels`.
-fn categorize(headers: &HeaderMap) -> bool {
+pub(super) fn categorize(headers: &HeaderMap) -> bool {
     headers
         .get_all("x-loki-response-encoding-flags")
         .iter()

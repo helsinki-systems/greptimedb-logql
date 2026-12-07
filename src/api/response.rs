@@ -173,20 +173,10 @@ fn stream_json(streams: &[Stream], direction: Direction, categorize: bool) -> Ve
     let mut groups: BTreeMap<Cow<'_, Labels>, Vec<&Entry>> = BTreeMap::new();
     for stream in streams {
         for entry in &stream.entries {
-            let labels = if entry.metadata.is_empty() && entry.parsed.is_empty() {
-                Cow::Borrowed(&stream.labels)
-            } else {
-                let mut all = stream.labels.clone();
-                all.extend(
-                    entry
-                        .metadata
-                        .iter()
-                        .chain(&entry.parsed)
-                        .map(|(k, v)| (k.clone(), v.clone())),
-                );
-                Cow::Owned(all)
-            };
-            groups.entry(labels).or_default().push(entry);
+            groups
+                .entry(merged(&stream.labels, entry))
+                .or_default()
+                .push(entry);
         }
     }
     groups
@@ -205,6 +195,52 @@ fn stream_json(streams: &[Stream], direction: Direction, categorize: bool) -> Ve
             }
         })
         .collect()
+}
+
+/// Stream labels plus the entry's metadata and parsed labels.
+fn merged<'a>(labels: &'a Labels, entry: &Entry) -> Cow<'a, Labels> {
+    if entry.metadata.is_empty() && entry.parsed.is_empty() {
+        return Cow::Borrowed(labels);
+    }
+    let mut all = labels.clone();
+    all.extend(
+        entry
+            .metadata
+            .iter()
+            .chain(&entry.parsed)
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    Cow::Owned(all)
+}
+
+/// A `/tail` message: one stream per entry, in the given order, like Loki's tailer.
+/// `categorize` works as for [`query`].
+pub(crate) fn tail(entries: &[(Labels, Entry)], categorize: bool) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Message<'a> {
+        streams: Vec<StreamJson<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encoding_flags: Option<[&'static str; 1]>,
+    }
+    let streams = entries
+        .iter()
+        .map(|(labels, entry)| StreamJson {
+            stream: if categorize {
+                Cow::Borrowed(labels)
+            } else {
+                merged(labels, entry)
+            },
+            values: Values {
+                entries: vec![entry],
+                categorize,
+            },
+        })
+        .collect();
+    serde_json::to_string(&Message {
+        streams,
+        encoding_flags: categorize.then_some(["categorize-labels"]),
+    })
 }
 
 #[derive(Serialize)]
@@ -407,6 +443,37 @@ mod tests {
         assert_eq!(
             data(&QueryResult::Streams(vec![]), Direction::Forward, true)["result"],
             json!([])
+        );
+    }
+
+    #[test]
+    fn tail_messages() {
+        let entries = [
+            (
+                labels(&[("app", "api")]),
+                entry(SEC, "a", &[("pod", "p1")], &[]),
+            ),
+            (labels(&[("app", "web")]), entry(2 * SEC, "b", &[], &[])),
+        ];
+        let msg = |categorize| {
+            serde_json::from_str::<Value>(&tail(&entries, categorize).unwrap()).unwrap()
+        };
+        assert_eq!(
+            msg(false),
+            json!({"streams": [
+                {"stream": {"app": "api", "pod": "p1"}, "values": [["1000000000", "a"]]},
+                {"stream": {"app": "web"}, "values": [["2000000000", "b"]]},
+            ]})
+        );
+        assert_eq!(
+            msg(true),
+            json!({
+                "streams": [
+                    {"stream": {"app": "api"}, "values": [["1000000000", "a", {"structuredMetadata": {"pod": "p1"}}]]},
+                    {"stream": {"app": "web"}, "values": [["2000000000", "b", {}]]},
+                ],
+                "encodingFlags": ["categorize-labels"],
+            })
         );
     }
 

@@ -4,6 +4,7 @@
 mod handlers;
 mod params;
 mod response;
+mod tail;
 
 use axum::{
     Router,
@@ -52,7 +53,12 @@ pub fn router(engine: Engine) -> Router {
         .route("/patterns", get(h::patterns).post(h::patterns))
         .route("/drilldown-limits", get(h::drilldown_limits))
         .route("/status/buildinfo", get(h::buildinfo))
-        .route("/format_query", get(h::format_query).post(h::format_query));
+        .route("/format_query", get(h::format_query).post(h::format_query))
+        .merge(
+            Router::new()
+                .route("/tail", get(tail::tail))
+                .with_state(tail::Tails::new(engine.clone())),
+        );
     Router::new()
         .nest("/loki/api/v1", api)
         .route("/ready", get(|| async { "ready" }))
@@ -193,7 +199,6 @@ mod tests {
             get_json("/loki/api/v1/status/buildinfo").await["version"],
             "3.6.0"
         );
-        assert_eq!(get("/loki/api/v1/tail").await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -286,6 +291,23 @@ mod tests {
                 r#"invalid parameter "limit""#,
             ),
             ("/loki/api/v1/format_query?query=rate(", "parse error"),
+            (
+                "/loki/api/v1/tail?query=count_over_time({a=\"b\"}[1m])",
+                "expected a log query",
+            ),
+            (
+                "/loki/api/v1/tail?query={a=\"b\"}&delay_for=6",
+                "delay_for can't be greater than 5",
+            ),
+            (
+                "/loki/api/v1/tail?query={a=\"b\"}&delay_for=x",
+                r#"invalid parameter "delay_for""#,
+            ),
+            // Valid, but not a websocket request
+            (
+                "/loki/api/v1/tail?query={a=\"b\"}",
+                "Connection header did not include 'upgrade'",
+            ),
         ] {
             let (status, body) = get(uri).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
