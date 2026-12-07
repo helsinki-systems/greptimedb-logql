@@ -65,7 +65,13 @@ impl Client {
             .clone()
             .map(|user| (user, SecretString::from(password)));
 
-        let http = reqwest::Client::builder().timeout(cfg.timeout).build()?;
+        let mut http = reqwest::Client::builder().timeout(cfg.timeout);
+        // Plain HTTP needs no CA certificates, so the system's (which may be missing) aren't
+        // loaded.
+        if url.scheme() == "http" {
+            http = http.tls_certs_only([]);
+        }
+        let http = http.build()?;
         Ok(Self {
             http,
             url,
