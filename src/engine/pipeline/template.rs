@@ -77,6 +77,16 @@ impl Template {
     }
 }
 
+/// Longest string a template or one of its functions may produce.
+const MAX_LEN: usize = 1 << 20;
+
+fn check_len(len: usize) -> Result<(), String> {
+    if len > MAX_LEN {
+        return Err(format!("template output exceeds {MAX_LEN} bytes"));
+    }
+    Ok(())
+}
+
 fn render(nodes: &[Node], line: &LogLine, out: &mut String) -> Result<(), String> {
     for node in nodes {
         match node {
@@ -96,6 +106,7 @@ fn render(nodes: &[Node], line: &LogLine, out: &mut String) -> Result<(), String
                 render(chosen, line, out)?;
             }
         }
+        check_len(out.len())?;
     }
     Ok(())
 }
@@ -565,7 +576,7 @@ impl Pipe {
     fn eval<'a>(&'a self, line: &'a LogLine) -> Result<Value<'a>, String> {
         let mut piped: Option<Value<'a>> = None;
         for cmd in &self.0 {
-            piped = Some(match cmd {
+            let value = match cmd {
                 Cmd::Operand(op) => op.eval(line)?,
                 Cmd::Call(func, args) => {
                     let mut vals = args
@@ -575,7 +586,12 @@ impl Pipe {
                     vals.extend(piped.take());
                     func.call(vals, line)?
                 }
-            });
+            };
+            // Bounds each result, so nested calls can't compound growth
+            if let Value::Str(s) = &value {
+                check_len(s.len())?;
+            }
+            piped = Some(value);
         }
         Ok(piped.unwrap_or(Value::Nil))
     }
@@ -892,11 +908,41 @@ fn title(s: &str) -> String {
     out
 }
 
-fn go_replace(s: &str, old: &str, new: &str, n: i64) -> String {
-    match usize::try_from(n) {
-        Ok(n) => s.replacen(old, new, n),
-        Err(_) => s.replace(old, new),
+/// Go's `strings.Replace`; a negative `n` replaces all.
+fn go_replace(s: &str, old: &str, new: &str, n: i64) -> Result<String, String> {
+    let n = usize::try_from(n).unwrap_or(usize::MAX);
+    // An empty `old` matches before every char and at the end
+    let matches = if old.is_empty() {
+        s.chars().count() + 1
+    } else {
+        s.matches(old).count()
+    };
+    check_len(
+        s.len()
+            .saturating_add(matches.min(n).saturating_mul(new.len())),
+    )?;
+    Ok(s.replacen(old, new, n))
+}
+
+/// `Regex::replace_all`, failing before the result grows past `MAX_LEN`.
+fn regex_replace(re: &Regex, s: &str, repl: &str, expand: bool) -> Result<String, String> {
+    // Each `$` reference expands to at most the whole match
+    let refs = if expand { repl.matches('$').count() } else { 0 };
+    let mut out = String::new();
+    let mut last = 0;
+    for caps in re.captures_iter(s) {
+        let Some(m) = caps.get(0) else { continue };
+        out.push_str(&s[last..m.start()]);
+        check_len(out.len() + repl.len() + refs.saturating_mul(m.len()))?;
+        if expand {
+            caps.expand(repl, &mut out);
+        } else {
+            out.push_str(repl);
+        }
+        last = m.end();
     }
+    out.push_str(&s[last..]);
+    Ok(out)
 }
 
 impl Func {
@@ -941,11 +987,11 @@ impl Func {
             }
             Func::Replace => {
                 a.arity(4)?;
-                owned(go_replace(a.str(0)?, a.str(1)?, a.str(2)?, a.int(3)?))
+                owned(go_replace(a.str(0)?, a.str(1)?, a.str(2)?, a.int(3)?)?)
             }
             Func::ReplaceAll => {
                 a.arity(3)?;
-                owned(a.str(2)?.replace(a.str(0)?, a.str(1)?))
+                owned(go_replace(a.str(2)?, a.str(0)?, a.str(1)?, -1)?)
             }
             Func::Trunc => {
                 a.arity(2)?;
@@ -969,9 +1015,7 @@ impl Func {
                 let n =
                     usize::try_from(a.int(0)?).map_err(|_| "repeat: negative count".to_owned())?;
                 let s = a.str(1)?;
-                if s.len().saturating_mul(n) > 1 << 20 {
-                    return Err("repeat: result too large".to_owned());
-                }
+                check_len(s.len().saturating_mul(n))?;
                 owned(s.repeat(n))
             }
             Func::Default => {
@@ -986,11 +1030,7 @@ impl Func {
             Func::RegexReplaceAll | Func::RegexReplaceAllLiteral => {
                 a.arity(3)?;
                 let (re, s, repl) = (a.regex(0)?, a.str(1)?, a.str(2)?);
-                owned(if self == Func::RegexReplaceAll {
-                    re.replace_all(s, repl).into_owned()
-                } else {
-                    re.replace_all(s, regex::NoExpand(repl)).into_owned()
-                })
+                owned(regex_replace(&re, s, repl, self == Func::RegexReplaceAll)?)
             }
             Func::Count => {
                 a.arity(2)?;
@@ -1000,7 +1040,9 @@ impl Func {
             }
             Func::AlignLeft | Func::AlignRight => {
                 a.arity(2)?;
-                owned(align(a.int(0)?, a.str(1)?, self == Func::AlignLeft))
+                let count = a.int(0)?;
+                check_len(usize::try_from(count).unwrap_or(0))?;
+                owned(align(count, a.str(1)?, self == Func::AlignLeft))
             }
             Func::UnixEpoch | Func::UnixEpochMillis | Func::UnixEpochNanos => {
                 a.arity(1)?;
@@ -1437,6 +1479,30 @@ mod tests {
         assert_eq!(
             render("{{ ((1)) }}{{if 1}}{{if 1}}x{{end}}{{end}}", &[]).as_deref(),
             Ok("1x")
+        );
+    }
+
+    #[test]
+    fn output_is_bounded() {
+        let big = "x".repeat(100_000);
+        let labels = &[("big", big.as_str())][..];
+        for src in [
+            r#"{{ alignLeft 1099511627776 "x" }}"#,
+            r#"{{ alignRight 1099511627776 "x" }}"#,
+            "{{ repeat 11 .big }}",
+            r#"{{ replace "" .big .big }}"#,
+            r#"{{ Replace .big "x" .big -1 }}"#,
+            r#"{{ regexReplaceAll "x" .big .big }}"#,
+            r#"{{ regexReplaceAll ".+" .big "$0$0$0$0$0$0$0$0$0$0$0" }}"#,
+            r#"{{ regexReplaceAllLiteral "" .big .big }}"#,
+            "{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}{{.big}}",
+        ] {
+            let err = render(src, labels).expect_err(src);
+            assert!(err.contains("exceeds"), "{src}: {err}");
+        }
+        assert_eq!(
+            render(r#"{{ Replace .big "x" "yy" 2 | trunc 5 }}"#, labels).as_deref(),
+            Ok("yyyyx")
         );
     }
 
