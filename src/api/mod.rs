@@ -179,10 +179,6 @@ mod tests {
     async fn static_endpoints() {
         assert_eq!(get("/ready").await, (StatusCode::OK, "ready".into()));
         assert_eq!(
-            get_json("/loki/api/v1/patterns?query={a=\"b\"}").await,
-            json!({"status": "success", "data": []})
-        );
-        assert_eq!(
             get_json("/loki/api/v1/drilldown-limits").await,
             json!({
                 "limits": {
@@ -191,7 +187,7 @@ mod tests {
                     "volume_enabled": true,
                     "discover_log_levels": true,
                 },
-                "pattern_ingester_enabled": false,
+                "pattern_ingester_enabled": true,
                 "version": "3.6.0",
             })
         );
@@ -289,6 +285,10 @@ mod tests {
             (
                 "/loki/api/v1/detected_field/x/values?query={a=\"b\"}&limit=x",
                 r#"invalid parameter "limit""#,
+            ),
+            (
+                "/loki/api/v1/patterns?query={a=\"b\"}&step=x",
+                r#"invalid parameter "step""#,
             ),
             ("/loki/api/v1/format_query?query=rate(", "parse error"),
             (

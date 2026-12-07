@@ -244,9 +244,17 @@ pub(super) async fn detected_field_values(
     Ok(Json(json!({ "values": values, "limit": limit })).into_response())
 }
 
-/// No pattern ingester; Drilldown shows an empty Patterns tab.
-pub(super) async fn patterns() -> Response {
-    success(Vec::<String>::new()).into_response()
+/// Computed per request from a sample of the lines; `query` may have a pipeline.
+pub(super) async fn patterns(State(engine): State<Engine>, params: Params) -> Result {
+    let log = params.log_query()?;
+    let range = params.range(now_ns())?;
+    let step = params.step(range, engine.limits.max_points)?;
+    let patterns = engine.patterns(&log, range, step).await?;
+    let data: Vec<_> = patterns
+        .iter()
+        .map(|p| json!({"pattern": p.pattern, "level": p.level, "samples": p.samples}))
+        .collect();
+    Ok(success(data).into_response())
 }
 
 /// Drilldown's feature switches.
@@ -258,7 +266,7 @@ pub(super) async fn drilldown_limits(State(engine): State<Engine>) -> Response {
             "volume_enabled": true,
             "discover_log_levels": true,
         },
-        "pattern_ingester_enabled": false,
+        "pattern_ingester_enabled": true,
         "version": LOKI_VERSION,
     }))
     .into_response()

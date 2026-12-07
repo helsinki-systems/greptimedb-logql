@@ -393,3 +393,33 @@ async fn detected() {
     assert_eq!(values, [json!("GET"), json!("POST")]);
     assert_eq!(body["limit"], 1000);
 }
+
+#[tokio::test]
+async fn patterns() {
+    let Some(app) = app("patterns").await else {
+        return;
+    };
+    // Drilldown sends ISO times and its panel interval.
+    let params = [
+        ("query", r#"{service_name="api"}"#),
+        ("start", "2023-11-14T22:13:00Z"),
+        ("end", "2023-11-14T22:15:00Z"),
+        ("step", "1m"),
+    ];
+    let body = get(&app, "patterns", &params, false).await;
+    assert_eq!(
+        body,
+        json!({"status": "success", "data": [
+            {
+                "pattern": "level=info method=GET status=200 duration=<_>",
+                "level": "info",
+                "samples": [[T0_S, 1], [T0_S + 60, 1]],
+            },
+            {
+                "pattern": "level=error method=POST status=500 duration=1.5s",
+                "level": "error",
+                "samples": [[T0_S, 1]],
+            },
+        ]})
+    );
+}
