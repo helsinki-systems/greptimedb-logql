@@ -3,10 +3,12 @@
 #![cfg(test)] // lets the helpers unwrap like tests do
 #![allow(clippy::too_many_lines)] // scenarios share one pushed dataset and read top to bottom
 
+mod common;
+
 use std::{collections::BTreeMap, time::Duration};
 
+use common::{SEC, T0, config, labels, push, ts};
 use greptime_logql::{
-    config::GreptimeConfig,
     engine::{
         Prepared,
         line::Labels,
@@ -18,57 +20,10 @@ use greptime_logql::{
 };
 use serde_json::{Value, json};
 
-/// Start of a minute, so 60s buckets start here.
-const T0: i64 = 1_699_999_980_000_000_000;
-const SEC: i64 = 1_000_000_000;
 const ALL: TimeRange = TimeRange {
     start_ns: T0,
     end_ns: T0 + 3600 * SEC,
 };
-
-fn config(name: &str) -> Option<GreptimeConfig> {
-    let Ok(url) = std::env::var("GREPTIME_URL") else {
-        eprintln!("GREPTIME_URL not set, skipping");
-        return None;
-    };
-    Some(GreptimeConfig {
-        url: url.parse().unwrap(),
-        database: "public".into(),
-        table: format!("{name}_{}", std::process::id()),
-        line_column: "line".into(),
-        username: None,
-        password_file: None,
-        timeout: Duration::from_secs(30),
-        schema_refresh: Duration::from_secs(60),
-    })
-}
-
-/// Pushes `{"streams": streams}` through GreptimeDB's Loki push API into the config's table.
-async fn push(cfg: &GreptimeConfig, streams: Value) {
-    let resp = reqwest::Client::new()
-        .post(cfg.url.join("v1/loki/api/v1/push").unwrap())
-        .header("X-Greptime-Log-Table-Name", &cfg.table)
-        .json(&json!({ "streams": streams }))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        resp.status().is_success(),
-        "push failed: {}",
-        resp.text().await.unwrap()
-    );
-}
-
-fn ts(offset_s: i64) -> String {
-    (T0 + offset_s * SEC).to_string()
-}
-
-fn labels(pairs: &[(&str, &str)]) -> Labels {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect()
-}
 
 fn bucket_secs(secs: u64) -> sql::Buckets {
     sql::Buckets {

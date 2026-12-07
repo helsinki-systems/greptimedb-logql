@@ -3,17 +3,18 @@
 //! the tests skip.
 #![cfg(test)] // lets the helpers unwrap like tests do
 
+mod common;
+
 use std::{
     net::SocketAddr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use common::SEC;
 use futures_util::{SinkExt as _, StreamExt as _};
 use greptime_logql::{
     api,
     config::{GreptimeConfig, Limits},
-    engine::Engine,
-    greptime::{Client, SchemaCache},
 };
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -24,8 +25,6 @@ use tokio_tungstenite::{
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-const SEC: i64 = 1_000_000_000;
-
 fn now_ns() -> i64 {
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     i64::try_from(d.as_nanos()).unwrap()
@@ -33,31 +32,13 @@ fn now_ns() -> i64 {
 
 /// Serves the API over a fresh table, allowing one tail at a time; `None` without `GREPTIME_URL`.
 async fn serve(name: &str) -> Option<(SocketAddr, GreptimeConfig)> {
-    let Ok(url) = std::env::var("GREPTIME_URL") else {
-        eprintln!("GREPTIME_URL not set, skipping");
-        return None;
-    };
-    let cfg = GreptimeConfig {
-        url: url.parse().unwrap(),
-        database: "public".into(),
-        table: format!("tail_{name}_{}", std::process::id()),
-        line_column: "line".into(),
-        username: None,
-        password_file: None,
-        timeout: Duration::from_secs(30),
-        schema_refresh: Duration::from_secs(60),
-    };
+    let cfg = common::config(name)?;
     let limits = Limits {
         max_tails: 1,
         tail_poll_interval: Duration::from_millis(100),
         ..Limits::default()
     };
-    let client = Client::new(&cfg).unwrap();
-    let app = api::router(Engine::new(
-        client.clone(),
-        SchemaCache::new(client, cfg.clone()),
-        limits,
-    ));
+    let app = api::router(common::engine(&cfg, limits));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -66,22 +47,11 @@ async fn serve(name: &str) -> Option<(SocketAddr, GreptimeConfig)> {
 
 /// Pushes `[stream labels, ts_ns, line]` through GreptimeDB's Loki push API.
 async fn push(cfg: &GreptimeConfig, lines: &[(Value, i64, &str)]) {
-    let streams: Vec<_> = lines
+    let streams = lines
         .iter()
         .map(|(labels, ts, line)| json!({"stream": labels, "values": [[ts.to_string(), line]]}))
         .collect();
-    let resp = reqwest::Client::new()
-        .post(cfg.url.join("v1/loki/api/v1/push").unwrap())
-        .header("X-Greptime-Log-Table-Name", &cfg.table)
-        .json(&json!({ "streams": streams }))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        resp.status().is_success(),
-        "push failed: {}",
-        resp.text().await.unwrap()
-    );
+    common::push(cfg, streams).await;
 }
 
 async fn connect(addr: SocketAddr, query: &str) -> Result<Ws, tungstenite::Error> {

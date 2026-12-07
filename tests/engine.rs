@@ -3,78 +3,26 @@
 #![cfg(test)] // lets the helpers unwrap like tests do
 #![allow(clippy::too_many_lines)] // scenarios share one pushed dataset and read top to bottom
 
+mod common;
+
 use std::time::Duration;
 
+use common::{SEC, T0, config, engine, labels, push, ts};
 use greptime_logql::{
-    config::{GreptimeConfig, Limits},
+    config::Limits,
     engine::{
         Direction, Engine, QueryError, QueryParams, QueryResult, Sample, Series, Stats, TimeRange,
         line::Labels,
     },
-    greptime::{Client, SchemaCache},
+    greptime::Client,
     logql::{parse, parse_log_expr, parse_selector},
 };
 use serde_json::{Value, json};
 
-/// Start of a minute.
-const T0: i64 = 1_699_999_980_000_000_000;
-const SEC: i64 = 1_000_000_000;
 const HOUR: TimeRange = TimeRange {
     start_ns: T0,
     end_ns: T0 + 3600 * SEC,
 };
-
-fn config(name: &str) -> Option<GreptimeConfig> {
-    let Ok(url) = std::env::var("GREPTIME_URL") else {
-        eprintln!("GREPTIME_URL not set, skipping");
-        return None;
-    };
-    Some(GreptimeConfig {
-        url: url.parse().unwrap(),
-        database: "public".into(),
-        table: format!("engine_{name}_{}", std::process::id()),
-        line_column: "line".into(),
-        username: None,
-        password_file: None,
-        timeout: Duration::from_secs(30),
-        schema_refresh: Duration::from_secs(60),
-    })
-}
-
-fn engine(cfg: &GreptimeConfig, limits: Limits) -> Engine {
-    let client = Client::new(cfg).unwrap();
-    Engine::new(
-        client.clone(),
-        SchemaCache::new(client, cfg.clone()),
-        limits,
-    )
-}
-
-async fn push(cfg: &GreptimeConfig, streams: Value) {
-    let resp = reqwest::Client::new()
-        .post(cfg.url.join("v1/loki/api/v1/push").unwrap())
-        .header("X-Greptime-Log-Table-Name", &cfg.table)
-        .json(&json!({ "streams": streams }))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        resp.status().is_success(),
-        "push failed: {}",
-        resp.text().await.unwrap()
-    );
-}
-
-fn ts(offset_s: i64) -> String {
-    (T0 + offset_s * SEC).to_string()
-}
-
-fn labels(pairs: &[(&str, &str)]) -> Labels {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect()
-}
 
 /// Services like Drilldown sees them: logfmt and json lines, structured metadata.
 async fn drilldown(name: &str, limits: Limits) -> Option<Engine> {

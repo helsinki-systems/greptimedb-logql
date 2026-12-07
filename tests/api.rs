@@ -2,48 +2,24 @@
 //! `scripts/with-greptime cargo test`; without `GREPTIME_URL` the tests skip.
 #![cfg(test)] // lets the helpers unwrap like tests do
 
-use std::time::Duration;
+mod common;
 
 use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
 };
-use greptime_logql::{
-    api,
-    config::{GreptimeConfig, Limits},
-    engine::Engine,
-    greptime::{Client, SchemaCache},
-};
+use common::{SEC, T0, ts};
+use greptime_logql::{api, config::Limits};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-/// Start of a minute, so 60s buckets start here: 2023-11-14T22:13:00Z.
-const T0_S: i64 = 1_699_999_980;
-const SEC: i64 = 1_000_000_000;
-const T0: i64 = T0_S * SEC;
-
-fn ts(offset_s: i64) -> String {
-    (T0 + offset_s * SEC).to_string()
-}
+const T0_S: i64 = T0 / SEC;
 
 /// A router over a fresh table holding two services' logs, or `None` without `GREPTIME_URL`.
 async fn app(name: &str) -> Option<Router> {
-    let Ok(url) = std::env::var("GREPTIME_URL") else {
-        eprintln!("GREPTIME_URL not set, skipping");
-        return None;
-    };
-    let cfg = GreptimeConfig {
-        url: url.parse().unwrap(),
-        database: "public".into(),
-        table: format!("api_{name}_{}", std::process::id()),
-        line_column: "line".into(),
-        username: None,
-        password_file: None,
-        timeout: Duration::from_secs(30),
-        schema_refresh: Duration::from_secs(60),
-    };
+    let cfg = common::config(name)?;
     let streams = json!([
         {
             "stream": {"service_name": "api", "cluster": "prod", "job": "api"},
@@ -61,25 +37,8 @@ async fn app(name: &str) -> Option<Router> {
             ]
         },
     ]);
-    let resp = reqwest::Client::new()
-        .post(cfg.url.join("v1/loki/api/v1/push").unwrap())
-        .header("X-Greptime-Log-Table-Name", &cfg.table)
-        .json(&json!({ "streams": streams }))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        resp.status().is_success(),
-        "push failed: {}",
-        resp.text().await.unwrap()
-    );
-
-    let client = Client::new(&cfg).unwrap();
-    Some(api::router(Engine::new(
-        client.clone(),
-        SchemaCache::new(client, cfg),
-        Limits::default(),
-    )))
+    common::push(&cfg, streams).await;
+    Some(api::router(common::engine(&cfg, Limits::default())))
 }
 
 /// GETs `/loki/api/v1/<path>`; `query` is URL-encoded here. Asserts 200 and returns the JSON.
