@@ -530,7 +530,7 @@ impl Value<'_> {
                 let _ = write!(out, "{b}");
             }
             Value::Time(ns) => {
-                out.push_str(&format_time("2006-01-02 15:04:05.999999999 -0700 MST", *ns))
+                out.push_str(&format_time("2006-01-02 15:04:05.999999999 -0700 MST", *ns));
             }
             Value::Regex(re) => out.push_str(re.as_str()),
             Value::Nil => out.push_str("<no value>"),

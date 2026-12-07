@@ -455,7 +455,7 @@ fn extract_all(line: &mut LogLine) {
     match parse(&text) {
         Ok(Value::Object(_, fields)) => {
             walk(&fields, &mut Vec::new(), &mut |path, value| {
-                set_extracted(line, flatten_name(path), value)
+                set_extracted(line, flatten_name(path), value);
             });
         }
         Ok(_) => set_err(line, ERR_JSON, Some("Value is not an object".to_owned())),

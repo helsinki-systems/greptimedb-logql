@@ -1,6 +1,7 @@
 //! SQL builders against a real GreptimeDB. Run via `scripts/with-greptime cargo test`;
 //! without `GREPTIME_URL` the tests skip.
 #![cfg(test)] // lets the helpers unwrap like tests do
+#![allow(clippy::too_many_lines)] // scenarios share one pushed dataset and read top to bottom
 
 use std::{collections::BTreeMap, time::Duration};
 
