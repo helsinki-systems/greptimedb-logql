@@ -113,8 +113,8 @@ pub struct Stats {
     pub bytes: u64,
 }
 
-/// SQL for Loki's `detected_level`, mirroring [`level::detect`]: a `COALESCE` of the steps,
-/// each NULL when it finds nothing.
+/// SQL for Loki's `detected_level`, mirroring [`level::detect`]. Each step is the `ELSE` of
+/// the one before, so it only runs (regexes included) where those found nothing.
 #[must_use]
 pub fn detected_level(schema: &Schema) -> String {
     // `CASE lower(x) WHEN 'trc' THEN 'trace' … ELSE else_ END`
@@ -127,6 +127,11 @@ pub fn detected_level(schema: &Schema) -> String {
         let _ = write!(sql, " ELSE {else_} END");
         sql
     };
+    let line = quote_ident(&schema.line_column);
+    let captured = |re: &str| format!("regexp_match({line}, {})[1]", quote_str(re));
+    let keyword = spellings(&captured(level::KEYWORD), false, &quote_str(level::UNKNOWN));
+    let from_line = spellings(&captured(level::LINE_FIELD), false, &keyword);
+
     let mut labels: Vec<String> = Vec::new();
     let meta = |key: &str| metadata_value(schema, key).map(|v| format!("NULLIF({v}, '')"));
     labels.extend(meta(level::LABEL));
@@ -137,21 +142,12 @@ pub fn detected_level(schema: &Schema) -> String {
             .map(|f| format!("NULLIF({}, '')", quote_ident(f))),
     );
     labels.extend(level::FIELDS.iter().filter_map(|f| meta(f)));
-    let mut steps = Vec::new();
-    if !labels.is_empty() {
-        let label = format!("COALESCE({})", labels.join(", "));
-        steps.push(spellings(&label, true, &label));
+    if labels.is_empty() {
+        return from_line;
     }
-    let line = quote_ident(&schema.line_column);
-    let captured = |re: &str| format!("regexp_match({line}, {})[1]", quote_str(re));
-    steps.push(spellings(&captured(level::LINE_FIELD), false, "NULL"));
-    // Last, so `unknown` needs no extra `COALESCE` argument.
-    steps.push(spellings(
-        &captured(level::KEYWORD),
-        false,
-        &quote_str(level::UNKNOWN),
-    ));
-    format!("COALESCE({})", steps.join(", "))
+    // Unknown label values stay as they are; without a label the line decides.
+    let label = format!("COALESCE({})", labels.join(", "));
+    spellings(&label, true, &format!("COALESCE({label}, {from_line})"))
 }
 
 /// Log lines in `range`, ordered by time, as `ts_ns, line, [metadata,] label columns…`.
