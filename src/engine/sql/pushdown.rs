@@ -33,7 +33,7 @@ pub struct Pushdown {
 /// - Line filters (`|=`, `!=`, `|~`, `!~`) are pushed unless `line_format`/`decolorize`
 ///   changed the line before them. Pattern filters (`|>`, `!>`) stay.
 /// - Label filters made only of string matchers (with `and`/`or`) are pushed unless an
-///   earlier stage [may set](may_set) one of their labels. A label then still has the value
+///   earlier stage may set (`may_set`) one of their labels. A label then still has the value
 ///   it has in the table: a label column, `detected_level`, structured metadata, else `""`.
 /// - `drop` of labels that are absent (not in the table, set by no earlier stage) does
 ///   nothing, e.g. `drop __error__` before anything could fail.
