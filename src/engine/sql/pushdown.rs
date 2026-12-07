@@ -3,9 +3,16 @@
 use regex::Regex;
 
 use crate::{
-    engine::{level, logs::Prepared, matcher::LabelMatcher, pipeline::Filter},
+    engine::{
+        level,
+        logs::Prepared,
+        matcher::LabelMatcher,
+        pipeline::{ERROR, ERROR_DETAILS, Filter},
+    },
     greptime::Schema,
-    logql::ast::{LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Stage},
+    logql::ast::{
+        LabelFilter, LabelFormatOp, LabelSelector, LineFilterOp, MatchOp, Matcher, Stage,
+    },
 };
 
 use super::{detected_level, metadata_value, quote_ident, quote_str};
@@ -25,43 +32,43 @@ pub struct Pushdown {
 ///   against `""` (Loki: missing label == empty) and fold to TRUE (dropped) or `FALSE`.
 /// - Line filters (`|=`, `!=`, `|~`, `!~`) are pushed unless `line_format`/`decolorize`
 ///   changed the line before them. Pattern filters (`|>`, `!>`) stay.
-/// - Label filters made only of string matchers (with `and`/`or`) over label columns,
-///   `detected_level` or structured metadata are pushed unless an earlier
-///   `label_format`/`drop`/`keep` touches one of their labels. After a parser only
-///   `detected_level` is pushed: the parser sets the labels a stream lacks, and the column of
-///   such a stream is empty.
-/// - `drop __error__, __error_details__` is dropped while no earlier stage could set an error.
+/// - Label filters made only of string matchers (with `and`/`or`) are pushed unless an
+///   earlier stage [may set](may_set) one of their labels. A label then still has the value
+///   it has in the table: a label column, `detected_level`, structured metadata, else `""`.
+/// - `drop` of labels that are absent (not in the table, set by no earlier stage) does
+///   nothing, e.g. `drop __error__` before anything could fail.
 ///
-/// Pushing filters ahead of other stages is safe: filters commute with stages that don't
-/// change what they look at.
+/// Pushed stages change no labels, so only the remaining ones can set a label. Pushing filters
+/// ahead of other stages is safe: filters commute with stages that don't change what they
+/// look at.
 #[must_use]
 pub fn pushdown(schema: &Schema, query: &Prepared<'_>) -> Pushdown {
     let stages = &query.log.pipeline;
     let mut conditions = matchers(schema, &query.selector);
     let mut remaining: Vec<usize> = Vec::new();
-    let mut line_changed = false;
     for (i, stage) in stages.iter().enumerate() {
-        let before = &stages[..i];
+        let before = || remaining.iter().map(|&j| &stages[j]);
+        let set_before = |name: &str| before().any(|s| may_set(s, name));
         let cond = match stage {
-            Stage::LineFilter { op, values } if !line_changed => line_filter(schema, *op, values),
-            Stage::LabelFilter(filter) if !touched(before, filter) => {
-                let parsed = before.iter().any(|s| matches!(s, Stage::Parser(_)));
-                query
-                    .pipeline
-                    .label_filter(i)
-                    .and_then(|f| label_filter(schema, f, parsed))
+            Stage::LineFilter { op, values }
+                if !before().any(|s| matches!(s, Stage::LineFormat(_) | Stage::Decolorize)) =>
+            {
+                line_filter(schema, *op, values)
             }
+            Stage::LabelFilter(_) => query
+                .pipeline
+                .label_filter(i)
+                .and_then(|f| label_filter(schema, f, &set_before)),
             Stage::Drop(selectors)
-                if selectors.iter().all(is_error_label)
-                    && remaining
-                        .iter()
-                        .all(|&j| matches!(stages[j], Stage::LineFilter { .. })) =>
+                if selectors.iter().all(|s| {
+                    let name = selector_name(s);
+                    !set_before(name) && initial(schema, name).is_none()
+                }) =>
             {
                 Some(Cond::True)
             }
             _ => None,
         };
-        line_changed |= matches!(stage, Stage::LineFormat(_) | Stage::Decolorize);
         match cond {
             Some(cond) => cond.push_to(&mut conditions),
             None => remaining.push(i),
@@ -184,75 +191,78 @@ fn line_filter(schema: &Schema, op: LineFilterOp, values: &[String]) -> Option<C
     })
 }
 
-/// `None` if the filter needs something SQL doesn't have (numbers, parsed labels, errors).
-/// `parsed`: a parser ran before the filter, so labels may come from the line.
-fn label_filter(schema: &Schema, filter: &Filter, parsed: bool) -> Option<Cond> {
+/// `None` if the filter needs something SQL doesn't have (numbers, labels an earlier stage
+/// may have set).
+fn label_filter(
+    schema: &Schema,
+    filter: &Filter,
+    set_before: &dyn Fn(&str) -> bool,
+) -> Option<Cond> {
+    let sub = |f| label_filter(schema, f, set_before);
     match filter {
-        Filter::And(a, b) => {
-            Some(label_filter(schema, a, parsed)?.and(label_filter(schema, b, parsed)?))
-        }
-        Filter::Or(a, b) => {
-            Some(label_filter(schema, a, parsed)?.or(label_filter(schema, b, parsed)?))
-        }
-        Filter::Str(m) if !parsed && schema.is_label(&m.name) => {
-            Some(column_matcher(&quote_ident(&m.name), true, m))
-        }
-        Filter::Str(m) if m.name == level::LABEL => Some(column_matcher(
-            &format!("({})", detected_level(schema)),
-            false,
-            m,
-        )),
-        Filter::Str(m) if !parsed && !m.name.starts_with("__") => {
-            metadata_value(schema, &m.name).map(|value| column_matcher(&value, true, m))
-        }
+        Filter::And(a, b) => Some(sub(a)?.and(sub(b)?)),
+        Filter::Or(a, b) => Some(sub(a)?.or(sub(b)?)),
+        Filter::Str(m) if !set_before(&m.name) => Some(match initial(schema, &m.name) {
+            Some((expr, nullable)) => column_matcher(&expr, nullable, m),
+            None => Cond::known(m.matches("")),
+        }),
         _ => None,
     }
 }
 
-/// A bare `__error__` or `__error_details__` in `drop`.
-fn is_error_label(selector: &LabelSelector) -> bool {
-    matches!(selector, LabelSelector::Name(n) if n == "__error__" || n == "__error_details__")
+/// A label's value before any stage ran, as SQL, and whether it may be NULL. `None`: no line
+/// has the label. Names starting with `__` belong to the pipeline, like `__error__`.
+fn initial(schema: &Schema, name: &str) -> Option<(String, bool)> {
+    if schema.is_label(name) {
+        Some((quote_ident(name), true))
+    } else if name == level::LABEL {
+        Some((format!("({})", detected_level(schema)), false))
+    } else if name.starts_with("__") {
+        None
+    } else {
+        metadata_value(schema, name).map(|value| (value, true))
+    }
 }
 
-/// Whether an earlier stage may have changed a label the filter reads.
-fn touched(before: &[Stage], filter: &LabelFilter) -> bool {
-    let mut names = Vec::new();
-    filter_names(filter, &mut names);
-    names
-        .iter()
-        .any(|name| before.iter().any(|stage| touches(stage, name)))
-}
-
-fn filter_names<'a>(filter: &'a LabelFilter, out: &mut Vec<&'a str>) {
-    match filter {
-        LabelFilter::And(a, b) | LabelFilter::Or(a, b) => {
-            filter_names(a, out);
-            filter_names(b, out);
+/// Whether `stage` may set, change or remove the label `name`. Stages that can fail set
+/// [`ERROR`] and [`ERROR_DETAILS`].
+fn may_set(stage: &Stage, name: &str) -> bool {
+    let error = name == ERROR || name == ERROR_DETAILS;
+    match stage {
+        // `detected_level` is structured metadata, so a parser would add `detected_level_extracted`.
+        Stage::Parser(_) => name != level::LABEL,
+        Stage::LabelFormat(ops) => ops.iter().any(|op| match op {
+            LabelFormatOp::Rename { dst, src } => dst == name || src == name,
+            LabelFormatOp::Template { dst, .. } => dst == name || error,
+        }),
+        Stage::LineFormat(_) => error,
+        Stage::LabelFilter(f) => error && converts(f),
+        Stage::Drop(selectors) => selectors.iter().any(|s| selector_name(s) == name),
+        // `keep` keeps the error labels and the labels it names bare.
+        Stage::Keep(selectors) => {
+            !error
+                && !selectors
+                    .iter()
+                    .any(|s| matches!(s, LabelSelector::Name(n) if n == name))
         }
-        LabelFilter::Matcher(m) => out.push(&m.name),
-        LabelFilter::Number { name, .. }
-        | LabelFilter::Duration { name, .. }
-        | LabelFilter::Bytes { name, .. } => {
-            out.push(name);
+        Stage::LineFilter { .. } | Stage::Decolorize => false,
+    }
+}
+
+/// Whether the filter converts values (numbers, durations, bytes), which can fail.
+fn converts(filter: &LabelFilter) -> bool {
+    match filter {
+        LabelFilter::And(a, b) | LabelFilter::Or(a, b) => converts(a) || converts(b),
+        LabelFilter::Matcher(_) => false,
+        LabelFilter::Number { .. } | LabelFilter::Duration { .. } | LabelFilter::Bytes { .. } => {
+            true
         }
     }
 }
 
-fn touches(stage: &Stage, name: &str) -> bool {
-    match stage {
-        Stage::LabelFormat(ops) => ops.iter().any(|op| match op {
-            LabelFormatOp::Rename { dst, src } => dst == name || src == name,
-            LabelFormatOp::Template { dst, .. } => dst == name,
-        }),
-        Stage::Drop(selectors) => selectors.iter().any(|s| match s {
-            LabelSelector::Name(n) => n == name,
-            LabelSelector::Matcher(m) => m.name == name,
-        }),
-        // Only a bare `keep name` leaves the label alone.
-        Stage::Keep(selectors) => !selectors
-            .iter()
-            .any(|s| matches!(s, LabelSelector::Name(n) if n == name)),
-        _ => false,
+fn selector_name(selector: &LabelSelector) -> &str {
+    match selector {
+        LabelSelector::Name(name) | LabelSelector::Matcher(Matcher { name, .. }) => name,
     }
 }
 
@@ -262,7 +272,7 @@ mod tests {
     use crate::{
         engine::matcher,
         greptime::TimeUnit,
-        logql::ast::{LogExpr, Matcher, Parser},
+        logql::ast::{LogExpr, Parser},
     };
 
     fn push(schema: &Schema, log: &LogExpr) -> Pushdown {
@@ -432,10 +442,37 @@ mod tests {
                 r#"json_get_string("meta", 'trace') = 't1'"#
             ]
         );
-        // After a parser the label may come from the line; the parser may also set errors.
-        assert_eq!(p.remaining, [3, 4, 5, 6]);
-        // Without a metadata column such filters stay in Rust.
-        assert_eq!(push(&schema(), &log).remaining.len(), 6);
+        // Nothing can have failed before the parser: `__error__=""` holds. After it the label
+        // may come from the line, and the parser may set errors.
+        assert_eq!(p.remaining, [4, 5, 6]);
+        // Without a metadata column `pod` and `trace` are missing.
+        let p = push(&schema(), &log);
+        assert_eq!(p.conditions, ["FALSE", "FALSE"]);
+        assert_eq!(p.remaining, [4, 5, 6]);
+    }
+
+    #[test]
+    fn stages_that_may_fail_set_errors() {
+        let s = schema();
+        let error_filter_pushed = |before: Stage| {
+            let log = LogExpr {
+                selector: vec![],
+                pipeline: vec![before, filter(ERROR, MatchOp::Eq, "")],
+            };
+            !push(&s, &log).remaining.contains(&1)
+        };
+        let number = LabelFilter::Number {
+            name: "x".into(),
+            op: crate::logql::ast::CmpOp::Gt,
+            value: 1.0,
+        };
+        assert!(!error_filter_pushed(Stage::LabelFilter(number)));
+        assert!(!error_filter_pushed(Stage::LineFormat("{{.x}}".into())));
+        assert!(error_filter_pushed(Stage::Keep(vec![LabelSelector::Name(
+            "job".into()
+        )])));
+        assert!(error_filter_pushed(contains("x")));
+        assert!(error_filter_pushed(filter("job", MatchOp::Eq, "a")));
     }
 
     #[test]
