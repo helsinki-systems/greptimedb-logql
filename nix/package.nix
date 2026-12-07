@@ -3,6 +3,7 @@
   rustPlatform,
   pkg-config,
   aws-lc,
+  cacert,
   # Exports traces via OTLP (`--otel-endpoint`)
   withOtel ? false,
 }:
@@ -30,6 +31,8 @@ rustPlatform.buildRustPackage {
   # rustls' crypto provider; nixpkgs links aws-lc-sys against the system library
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ aws-lc ];
+  # The HTTP client loads the system CA certificates, which the build sandbox lacks
+  nativeCheckInputs = [ cacert ];
 
   buildFeatures = lib.optional withOtel "otel";
 
