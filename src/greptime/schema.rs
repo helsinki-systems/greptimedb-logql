@@ -98,12 +98,12 @@ impl Schema {
             };
             match (semantic.as_str(), data_type.as_str()) {
                 ("TIMESTAMP", _) => {
-                    time = TimeUnit::from_greptime(data_type).map(|unit| (name.clone(), unit))
+                    time = TimeUnit::from_greptime(data_type).map(|unit| (name.clone(), unit));
                 }
                 ("TAG", "String") => label_columns.push(name.clone()),
                 _ if *name == cfg.line_column => has_line = true,
                 ("FIELD", "Json") if name == METADATA_COLUMN => {
-                    metadata_column = Some(name.clone())
+                    metadata_column = Some(name.clone());
                 }
                 _ => {}
             }
