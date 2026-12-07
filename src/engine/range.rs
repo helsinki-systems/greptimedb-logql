@@ -2,10 +2,11 @@
 //!
 //! A window at evaluation time `t` covers `(t - offset - range, t - offset]`, like Loki.
 //!
-//! - Fast path: when SQL evaluates the whole log expression and the op only counts lines or
-//!   bytes, GreptimeDB sums them per series and bucket (`bucket_counts`); the windows are sums
-//!   of whole buckets. Buckets are `gcd(range, step)` wide and end on window ends, so the
-//!   windows are exact. The grouping a parent `sum by` injects goes into SQL.
+//! - Fast path: when SQL evaluates the whole log expression, the op only counts lines or
+//!   bytes and window edges fall on whole units of the time column, GreptimeDB sums them per
+//!   series and bucket (`bucket_counts`); the windows are sums of whole buckets. Buckets are
+//!   `gcd(range, step)` wide and end on window ends, so the windows are exact. The grouping a
+//!   parent `sum by` injects goes into SQL.
 //! - Slow path: everything else fetches the lines and runs the pipeline in Rust.
 //!
 //! Series labels are all labels of a line after the pipeline: stream labels, structured
@@ -51,7 +52,11 @@ pub(super) async fn fetch(
             | RangeOp::BytesRate
             | RangeOp::AbsentOverTime
     );
-    let tracks = if countable && r.unwrap.is_none() && pushed.remaining.is_empty() {
+    let tracks = if countable
+        && r.unwrap.is_none()
+        && pushed.remaining.is_empty()
+        && window.aligned(steps, schema.time_unit.nanos())
+    {
         fast(
             engine,
             schema,
@@ -127,6 +132,14 @@ impl Window {
             start_ns: self.end(steps, 0) - self.range + 1,
             end_ns: self.end(steps, steps.len - 1) + 1,
         }
+    }
+
+    /// Whether all window ends and starts fall on whole time units, as the fast path's buckets
+    /// need.
+    fn aligned(self, steps: &Steps, unit_ns: i64) -> bool {
+        [self.end(steps, 0), steps.step_ns, self.range]
+            .iter()
+            .all(|ns| ns % unit_ns == 0)
     }
 
     fn seconds(self) -> f64 {

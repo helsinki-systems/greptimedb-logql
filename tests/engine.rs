@@ -578,6 +578,45 @@ async fn fast_and_slow_paths_agree() {
 }
 
 #[tokio::test]
+async fn unaligned_steps_on_second_table() {
+    let Some(cfg) = config("seconds") else { return };
+    let client = Client::new(&cfg).unwrap();
+    let table = format!("\"{}\"", cfg.table);
+    client
+        .query(&format!(
+            r#"CREATE TABLE {table} ("ts" TIMESTAMP(0) TIME INDEX, "line" STRING, "host" STRING, PRIMARY KEY ("host"))"#
+        ))
+        .await
+        .unwrap();
+    let s = |offset: i64| T0 / SEC + offset;
+    client
+        .query(&format!(
+            "INSERT INTO {table} VALUES ({}, 'a', 'h'), ({}, 'b', 'h'), ({}, 'c', 'h')",
+            s(1),
+            s(61),
+            s(150)
+        ))
+        .await
+        .unwrap();
+    let e = engine(&cfg, Limits::default());
+    // Evaluated at 60s, 120.5s and 181s: windows (0, 60], (60.5, 120.5], (121, 181].
+    let params = QueryParams {
+        step: Duration::from_millis(60_500),
+        ..range_params(60, 181, 1)
+    };
+    for q in [
+        r#"count_over_time({host="h"}[1m])"#,
+        r#"count_over_time({host="h"} | decolorize [1m])"#,
+    ] {
+        let Ok(QueryResult::Matrix(series)) = query(&e, q, &params).await else {
+            panic!("{q}")
+        };
+        let values: Vec<f64> = series[0].points.iter().map(|p| p.1).collect();
+        assert_eq!(values, [1.0, 1.0, 1.0], "{q}");
+    }
+}
+
+#[tokio::test]
 async fn metric_operations() {
     let Some(e) = drilldown("metric", Limits::default()).await else {
         return;
