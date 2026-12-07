@@ -18,6 +18,8 @@ pub mod sql;
 
 use std::time::Duration;
 
+use futures_util::future::try_join_all;
+
 use crate::{
     config::Limits,
     greptime::{self, Client, Schema, SchemaCache},
@@ -107,11 +109,8 @@ impl Engine {
             Vec::new()
         } else {
             self.on_table(range, async |schema| {
-                let mut fetched = Vec::with_capacity(ranges.len());
-                for q in &ranges {
-                    fetched.push(range::fetch(self, schema, q, &steps).await?);
-                }
-                Ok(Some(fetched))
+                let fetches = ranges.iter().map(|q| range::fetch(self, schema, q, &steps));
+                Ok(Some(try_join_all(fetches).await?))
             })
             .await?
             .unwrap_or_else(|| ranges.iter().map(|q| q.no_table(&steps)).collect())

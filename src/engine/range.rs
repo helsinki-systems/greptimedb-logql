@@ -29,6 +29,9 @@ use crate::{
 
 /// Most buckets per series the fast path asks GreptimeDB for.
 const MAX_BUCKETS: i64 = 50_000;
+/// Rows per SQL query of the slow path. It reads everything in range anyway and keeps only
+/// samples, so few large pages beat many small ones.
+const PAGE: usize = 50_000;
 
 /// A range aggregation, compiled and checked before anything runs.
 #[derive(Debug)]
@@ -339,7 +342,7 @@ async fn slow(
     loop {
         // One row more than allowed tells whether there were too many.
         let budget = max_rows.saturating_add(1).saturating_sub(scan.rows);
-        let lines = scan.next(super::logs::PAGE.min(budget)).await?;
+        let lines = scan.next(PAGE.min(budget)).await?;
         if scan.rows > max_rows {
             return Err(QueryError::Limit(format!(
                 "query needs more than {max_rows} log lines; narrow the time range or the selector, or use \

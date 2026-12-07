@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Rows per SQL query while a pipeline filters in Rust.
-pub(super) const PAGE: usize = 5000;
+const PAGE: usize = 5000;
 /// Instant log queries look back this far, like Loki's default `max_look_back_period`.
 const INSTANT_LOOKBACK_NS: i64 = 30_000_000_000;
 
