@@ -123,14 +123,14 @@ impl Window {
 
     /// The window end (inclusive) at step `i`.
     fn end(self, steps: &Steps, i: usize) -> i64 {
-        steps.ts(i) - self.offset
+        steps.ts(i).saturating_sub(self.offset)
     }
 
     /// All rows any window needs: `(first end - range, last end]`.
     fn cover(self, steps: &Steps) -> TimeRange {
         TimeRange {
-            start_ns: self.end(steps, 0) - self.range + 1,
-            end_ns: self.end(steps, steps.len - 1) + 1,
+            start_ns: self.end(steps, 0).saturating_sub(self.range) + 1,
+            end_ns: self.end(steps, steps.len - 1).saturating_add(1),
         }
     }
 
@@ -155,7 +155,8 @@ impl Window {
 /// `(start - unit, start + width - unit]` in Loki's left-open terms.
 fn buckets(window: Window, steps: &Steps, unit_ns: i64) -> Result<(i64, i64, i64), QueryError> {
     let width = gcd(window.range, steps.step_ns);
-    let count = (steps.last() - steps.start_ns + window.range) / width;
+    let span = steps.last().saturating_sub(steps.start_ns);
+    let count = span.saturating_add(window.range) / width;
     if count > MAX_BUCKETS {
         return Err(QueryError::Limit(format!(
             "range and step share only a {}ms bucket ({count} buckets); use a step that divides the range",

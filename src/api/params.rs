@@ -11,11 +11,16 @@ use axum::{
 use super::ApiError;
 use crate::{
     engine::{Direction, TimeRange},
-    logql::{self, ast::Matcher},
+    logql::{
+        self,
+        ast::{Expr, Matcher, SampleExpr},
+    },
 };
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 const HOUR_NS: i64 = 3600 * NANOS_PER_SEC;
+/// Latest accepted timestamp, early 2116. Half of i64 leaves room for ranges and offsets.
+const MAX_TIME_NS: i64 = i64::MAX / 2;
 
 /// Query string and, for form POSTs, body parameters (body first, like Go's `r.Form`).
 #[derive(Debug, Default)]
@@ -74,8 +79,12 @@ impl Params {
     }
 
     /// The `query` parameter as a full LogQL query.
-    pub(crate) fn query(&self) -> Result<logql::ast::Expr, ApiError> {
-        Ok(logql::parse(self.get("query").unwrap_or_default())?)
+    pub(crate) fn query(&self) -> Result<Expr, ApiError> {
+        let expr = logql::parse(self.get("query").unwrap_or_default())?;
+        if let Expr::Sample(sample) = &expr {
+            check_windows(sample)?;
+        }
+        Ok(expr)
     }
 
     /// The `query` parameter as a log query.
@@ -106,10 +115,18 @@ impl Params {
 
     /// A timestamp parameter in unix nanoseconds.
     pub(crate) fn time(&self, name: &str, default_ns: i64) -> Result<i64, ApiError> {
-        self.get(name).map_or(Ok(default_ns), |v| {
-            parse_timestamp(v)
-                .ok_or_else(|| invalid(name, &format!("cannot parse {v:?} to a valid timestamp")))
-        })
+        let Some(v) = self.get(name) else {
+            return Ok(default_ns);
+        };
+        let ns = parse_timestamp(v)
+            .ok_or_else(|| invalid(name, &format!("cannot parse {v:?} to a valid timestamp")))?;
+        if !(0..=MAX_TIME_NS).contains(&ns) {
+            return Err(invalid(
+                name,
+                &format!("{v:?} is not between 1970 and 2116"),
+            ));
+        }
+        Ok(ns)
     }
 
     /// `step`, defaulting to Loki's `max(floor(range/250), 1)` seconds. Rejects steps that would
@@ -164,6 +181,25 @@ impl Params {
             ))),
             Err(_) => Err(invalid(name, &format!("cannot parse {v:?} as an integer"))),
         }
+    }
+}
+
+/// Rejects a range plus offset over `MAX_TIME_NS`, so `start - offset - range` fits in i64.
+fn check_windows(expr: &SampleExpr) -> Result<(), ApiError> {
+    match expr {
+        SampleExpr::Range(r) => {
+            let window = r.range.checked_add(r.offset.unwrap_or_default());
+            if window.is_none_or(|w| w.as_nanos() > MAX_TIME_NS.unsigned_abs().into()) {
+                return Err(ApiError::BadRequest(
+                    "range plus offset must not exceed 146 years".into(),
+                ));
+            }
+            Ok(())
+        }
+        SampleExpr::Vector(v) => check_windows(&v.inner),
+        SampleExpr::LabelReplace(l) => check_windows(&l.inner),
+        SampleExpr::Binary(b) => check_windows(&b.lhs).and(check_windows(&b.rhs)),
+        SampleExpr::Literal(_) | SampleExpr::VectorLiteral(_) => Ok(()),
     }
 }
 

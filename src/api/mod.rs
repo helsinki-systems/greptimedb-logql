@@ -234,6 +234,14 @@ mod tests {
                 "end timestamp must not be before",
             ),
             (
+                "/loki/api/v1/query_range?query={a=\"b\"}&start=-9223372036854775807&end=9223372036854775807&step=100y",
+                "between 1970 and 2116",
+            ),
+            (
+                "/loki/api/v1/query?query=rate({a=\"b\"}[290y] offset 290y)",
+                "range plus offset",
+            ),
+            (
                 "/loki/api/v1/query_range?query={a=\"b\"}&step=1ms",
                 "maximum resolution of 11000",
             ),

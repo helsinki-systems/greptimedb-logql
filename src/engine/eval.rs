@@ -41,8 +41,8 @@ impl Steps {
                 "end must not be before start".into(),
             ));
         }
-        let len =
-            usize::try_from((params.end_ns - params.start_ns) / step_ns + 1).unwrap_or(usize::MAX);
+        let span = params.end_ns.saturating_sub(params.start_ns);
+        let len = usize::try_from((span / step_ns).saturating_add(1)).unwrap_or(usize::MAX);
         if len > max_points {
             return Err(QueryError::Limit(format!(
                 "query would return {len} points per series, more than the limit of {max_points}; increase the step"
@@ -56,7 +56,8 @@ impl Steps {
     }
 
     pub(super) fn ts(&self, i: usize) -> i64 {
-        self.start_ns + self.step_ns * i64::try_from(i).unwrap_or_default()
+        let i = i64::try_from(i).unwrap_or_default();
+        self.start_ns.saturating_add(self.step_ns.saturating_mul(i))
     }
 
     pub(super) fn last(&self) -> i64 {

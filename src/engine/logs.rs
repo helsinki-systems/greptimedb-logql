@@ -87,7 +87,7 @@ impl<'a> Scan<'a> {
             self.boundary = Some((last.ts_ns, seen));
             match self.direction {
                 Direction::Forward => self.range.start_ns = last.ts_ns,
-                Direction::Backward => self.range.end_ns = last.ts_ns + 1,
+                Direction::Backward => self.range.end_ns = last.ts_ns.saturating_add(1),
             }
         }
         Ok(lines)
@@ -162,8 +162,8 @@ pub(super) async fn query(
 ) -> Result<Vec<Stream>, QueryError> {
     let range = if params.instant {
         TimeRange {
-            start_ns: params.end_ns - INSTANT_LOOKBACK_NS,
-            end_ns: params.end_ns + 1,
+            start_ns: params.end_ns.saturating_sub(INSTANT_LOOKBACK_NS),
+            end_ns: params.end_ns.saturating_add(1),
         }
     } else {
         TimeRange {
