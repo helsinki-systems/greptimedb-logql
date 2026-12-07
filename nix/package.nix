@@ -20,7 +20,9 @@ rustPlatform.buildRustPackage {
       ../Cargo.lock
       ../clippy.toml
       ../src
-      (lib.fileset.maybeMissing ../tests)
+      ../tests
+      # tests/engine.rs runs the queries listed there
+      ../docs/grafana-loki-api.md
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
