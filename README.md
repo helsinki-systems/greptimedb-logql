@@ -17,6 +17,9 @@ GreptimeDB and answers the Loki API instead.
   extract) runs in-process on the rows that come back. `--max-scan-rows` caps how many rows that
   may fetch.
 - `detected_level` is derived the way Loki does it, so Drilldown's level breakdown works.
+- Drilldown's patterns are computed per request, as there is no pattern ingester: the newest
+  10,000 lines the query selects are clustered per `detected_level` with Drain, the
+  algorithm Loki uses, and counted per step. Each pattern works as a `|>` filter on its lines.
 - Stream labels are the table's string tag columns; Loki's structured metadata lives in its
   `structured_metadata` JSON column. The table's schema is read from
   `information_schema` and refreshed every `--schema-refresh`, so labels added by new pushes show
@@ -108,7 +111,7 @@ cargo clippy --all-targets --features otel
 
 **Endpoints** (under `/loki/api/v1/`): `query`, `query_range`, `labels`, `label/<name>/values`,
 `series`, `index/stats`, `index/volume`, `index/volume_range`, `detected_labels`,
-`detected_fields`, `detected_field/<name>/values`, `patterns` (always empty), `drilldown-limits`,
+`detected_fields`, `detected_field/<name>/values`, `patterns`, `drilldown-limits`,
 `status/buildinfo`, `format_query`, `tail` (websocket, for Explore's Live mode), plus `/ready`.
 Responses honour `X-Loki-Response-Encoding-Flags: categorize-labels`.
 [docs/grafana-loki-api.md](docs/grafana-loki-api.md) describes what Grafana and Drilldown need
@@ -128,11 +131,14 @@ Everything else runs in-process on the fetched rows, bounded by `--max-scan-rows
 
 ### Limitations
 
-- No patterns (the Drilldown tab stays empty).
 - Live tailing polls GreptimeDB every `--tail-poll-interval`. Each poll re-reads the last 10s and
   skips lines it already sent, so lines that arrive up to 10s after their timestamp (e.g. batched
   by the shipper) still show up, once; later ones are missed. A poll sends at most `--max-entries`
   lines, the rest follow with the next poll.
+- Pattern counts cover only the 10,000 lines sampled, so over a long range of a busy service
+  only its most recent part. Patterns are clustered per level across streams, not per stream
+  like in Loki, and some lines that Loki would merge into one pattern stay apart (see
+  `src/engine/patterns.rs`).
 - Metric queries whose range isn't a multiple of a common divisor with the step (e.g. `[61s]` at a
   60s step) are rejected rather than approximated.
 - Series labels include structured metadata, as in Loki 3, so a bare `count_over_time` over lines

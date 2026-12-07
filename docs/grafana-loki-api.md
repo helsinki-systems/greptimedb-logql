@@ -2,7 +2,7 @@
 
 Researched 2026-12 from the sources below; the spec the `api` module implements.
 
-Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`, `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts,LiveStreams.ts}`), github.com/grafana/grafana-prometheus-datasource (`pkg/promlib/converter/prom.go`), github.com/grafana/logs-drilldown v3.2 (`src/services/*`, `src/Components/*`), github.com/grafana/loki (`docs/sources/reference/loki-http-api.md`, `pkg/loghttp/{params.go,tail.go}`, `pkg/querier/tail/`, `pkg/util/marshal/`, `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`).
+Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthcheck.go,step.go,loki.go}`, `src/{datasource.ts,LanguageProvider.ts,LogContextProvider.ts,querySplitting.ts,LiveStreams.ts}`), github.com/grafana/grafana-prometheus-datasource (`pkg/promlib/converter/prom.go`), github.com/grafana/logs-drilldown v3.2 (`src/services/*`, `src/Components/*`), github.com/grafana/loki (`docs/sources/reference/loki-http-api.md`, `pkg/loghttp/{params.go,tail.go}`, `pkg/querier/tail/`, `pkg/util/marshal/`, `pkg/loki/drilldown_config.go`, `pkg/querier/queryrange/volume.go`, `pkg/pattern/{drain/,ingester_querier.go}`).
 
 ## Request paths
 
@@ -24,8 +24,8 @@ Sources: github.com/grafana/grafana-loki-datasource (`pkg/loki/{api.go,healthche
 | `GET /loki/api/v1/detected_labels` | Drilldown tabs, Labels tab | `query` may be **empty**. `{"detectedLabels":[{"label":"cluster","cardinality":3}]}`; Loki omits all-ID-like labels except cluster/namespace/instance/pod |
 | `GET /loki/api/v1/detected_fields` | Drilldown Fields tab | `query` is a full log pipeline. `{"fields":[{"label":"status","type":"int","cardinality":5,"parsers":["logfmt"]}, {"label":"method","type":"string","cardinality":4,"parsers":["json"],"jsonPath":["request","method"]}, {"label":"pod","type":"string","cardinality":3,"parsers":null}],"limit":1000}`. `parsers: null` = structured metadata. Types `string int float boolean duration bytes`. Drilldown hides `level`, `level_extracted`, `detected_level` |
 | `GET /loki/api/v1/detected_field/<name>/values` | Drilldown field value pickers | `{"values":["GET","POST"],"limit":1000}` |
-| `GET /loki/api/v1/patterns` | Drilldown Patterns tab | `{"status":"success","data":[]}` is acceptable |
-| `GET /loki/api/v1/drilldown-limits` | Drilldown (optional) | if 200, **must** contain `limits`: `{"limits":{"retention_period":"0s","max_entries_limit_per_query":5000,"volume_enabled":true,"discover_log_levels":true},"pattern_ingester_enabled":false,"version":"3.6.0"}` |
+| `GET /loki/api/v1/patterns` | Drilldown Patterns tab | `query={service_name="api"}` (selector only), ISO `start`/`end`, `step` = panel interval (e.g. `15s`). `{"status":"success","data":[{"pattern":"ts=<_> level=info msg=<_>","level":"info","samples":[[<unix s>,<count>]]}]}`, most frequent first (Loki: at most 300, step ≥ 10s). Drilldown merges entries with the same pattern across levels, keeps 500 and filters with `\|> "<pattern>"`, so a pattern must match its lines under `\|>` |
+| `GET /loki/api/v1/drilldown-limits` | Drilldown (optional) | if 200, **must** contain `limits`: `{"limits":{"retention_period":"0s","max_entries_limit_per_query":5000,"volume_enabled":true,"discover_log_levels":true},"pattern_ingester_enabled":true,"version":"3.6.0"}`. `pattern_ingester_enabled: false` turns off Drilldown's patterns queries |
 | `GET /loki/api/v1/status/buildinfo`, `format_query` | never called | cheap to add |
 | `/loki/api/v1/tail` (websocket) | Explore Live only | Browser websocket through the datasource proxy: only `query`, no headers. Messages `{"streams":[{"stream":{…},"values":[["<ns>","line"]]}]}`. A close frame's reason is shown as the error; code 1006 is retried every 5s |
 
