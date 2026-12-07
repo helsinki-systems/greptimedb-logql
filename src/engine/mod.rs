@@ -1,0 +1,200 @@
+//! Evaluates LogQL queries against GreptimeDB.
+//!
+//! SQL does what it can (`sql::pushdown`), the Rust pipeline the rest. Log queries live in
+//! `logs`, range aggregations in `range`, everything above them in `eval`, metadata endpoints
+//! in `metadata`. A missing table (nothing pushed yet) gives empty results, not errors.
+
+mod eval;
+pub mod level;
+pub mod line;
+mod logs;
+mod metadata;
+pub mod pipeline;
+mod range;
+pub mod result;
+pub mod sql;
+
+use std::sync::Arc;
+
+use crate::{
+    config::Limits,
+    greptime::{self, Client, Schema, SchemaCache},
+    logql::ast::{Expr, LogExpr, Matcher, SampleExpr},
+};
+
+pub use result::{
+    Entry, FieldSummary, QueryError, QueryParams, QueryResult, Sample, Series, Stream,
+};
+pub use sql::{Direction, Stats, TimeRange};
+
+use line::Labels;
+
+#[derive(Debug, Clone)]
+pub struct Engine {
+    pub client: Client,
+    pub schema: SchemaCache,
+    pub limits: Limits,
+}
+
+impl Engine {
+    #[must_use]
+    pub fn new(client: Client, schema: SchemaCache, limits: Limits) -> Self {
+        Self {
+            client,
+            schema,
+            limits,
+        }
+    }
+
+    /// The table's schema; `None` while the table doesn't exist.
+    async fn table(&self) -> Result<Option<Arc<Schema>>, QueryError> {
+        match self.schema.get().await {
+            Ok(schema) => Ok(Some(schema)),
+            Err(greptime::Error::NoTable { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `query` and `query_range`. Log queries give `Streams`; metric queries give `Matrix`
+    /// (range) or `Vector`/`Scalar` (instant).
+    #[tracing::instrument(level = "info", skip_all, fields(query = %expr, instant = params.instant))]
+    pub async fn query(
+        &self,
+        expr: &Expr,
+        params: &QueryParams,
+    ) -> Result<QueryResult, QueryError> {
+        match expr {
+            Expr::Log(log) => Ok(QueryResult::Streams(match self.table().await? {
+                Some(schema) => logs::query(self, &schema, log, params).await?,
+                None => Vec::new(),
+            })),
+            Expr::Sample(sample) => self.metric(sample, params).await,
+        }
+    }
+
+    async fn metric(
+        &self,
+        expr: &SampleExpr,
+        params: &QueryParams,
+    ) -> Result<QueryResult, QueryError> {
+        let steps = eval::Steps::new(params, self.limits.max_points)?;
+        let ranges = eval::range_aggs(expr);
+        // `vector(1)+vector(1)` (Grafana's health check) needs no table.
+        let schema = if ranges.is_empty() {
+            None
+        } else {
+            self.table().await?
+        };
+        let mut fetched = Vec::with_capacity(ranges.len());
+        for (r, grouping) in &ranges {
+            fetched
+                .push(range::fetch(self, schema.as_deref(), r, grouping.as_ref(), &steps).await?);
+        }
+        let value = eval::eval(expr, &steps, &mut fetched.into_iter())?;
+        eval::into_result(
+            value,
+            &steps,
+            params.instant,
+            eval::sorts(expr),
+            self.limits.max_series,
+        )
+    }
+
+    /// `/labels`: indexed labels with data in range, sorted. `selector` narrows it.
+    pub async fn labels(
+        &self,
+        selector: Option<&[Matcher]>,
+        range: TimeRange,
+    ) -> Result<Vec<String>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::labels(self, &schema, selector, range).await
+    }
+
+    /// `/label/<name>/values`, sorted. Works for `detected_level` too.
+    pub async fn label_values(
+        &self,
+        name: &str,
+        selector: Option<&[Matcher]>,
+        range: TimeRange,
+    ) -> Result<Vec<String>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::label_values(self, &schema, name, selector, range).await
+    }
+
+    /// `/series`: distinct label sets matching any of the selectors.
+    pub async fn series(
+        &self,
+        selectors: &[Vec<Matcher>],
+        range: TimeRange,
+    ) -> Result<Vec<Labels>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::series(self, &schema, selectors, range).await
+    }
+
+    /// `/index/stats`
+    pub async fn stats(&self, selector: &[Matcher], range: TimeRange) -> Result<Stats, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Stats::default());
+        };
+        metadata::stats(self, &schema, selector, range).await
+    }
+
+    /// `/index/volume`: bytes per combination of the labels named in `selector` (like Loki),
+    /// largest first.
+    pub async fn volume(
+        &self,
+        selector: &[Matcher],
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<Vec<(Labels, u64)>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::volume(self, &schema, selector, range, limit).await
+    }
+
+    /// `/detected_labels`: indexed labels and their cardinality; `selector` may be empty.
+    pub async fn detected_labels(
+        &self,
+        selector: &[Matcher],
+        range: TimeRange,
+    ) -> Result<Vec<(String, u64)>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::detected_labels(self, &schema, selector, range).await
+    }
+
+    /// `/detected_fields`: fields found in (a sample of) the lines `log` selects.
+    pub async fn detected_fields(
+        &self,
+        log: &LogExpr,
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<Vec<FieldSummary>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::detected_fields(self, &schema, log, range, limit).await
+    }
+
+    /// `/detected_field/<name>/values`
+    pub async fn detected_field_values(
+        &self,
+        name: &str,
+        log: &LogExpr,
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<Vec<String>, QueryError> {
+        let Some(schema) = self.table().await? else {
+            return Ok(Vec::new());
+        };
+        metadata::detected_field_values(self, &schema, name, log, range, limit).await
+    }
+}
