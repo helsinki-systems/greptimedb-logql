@@ -8,9 +8,10 @@ mod tail;
 
 use axum::{
     Router,
+    handler::Handler,
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, get},
 };
 
 use crate::{
@@ -21,31 +22,21 @@ use crate::{
 /// All Loki routes plus `/ready`.
 pub fn router(engine: Engine) -> Router {
     use handlers as h;
-    // Loki accepts GET and form POST everywhere.
     let api = Router::new()
-        .route("/query", get(h::query).post(h::query))
-        .route("/query_range", get(h::query_range).post(h::query_range))
-        .route("/labels", get(h::labels).post(h::labels))
-        .route(
-            "/label/{name}/values",
-            get(h::label_values).post(h::label_values),
-        )
-        .route("/series", get(h::series).post(h::series))
-        .route("/index/stats", get(h::index_stats).post(h::index_stats))
-        .route("/index/volume", get(h::volume).post(h::volume))
-        .route(
-            "/detected_labels",
-            get(h::detected_labels).post(h::detected_labels),
-        )
-        .route(
-            "/detected_fields",
-            get(h::detected_fields).post(h::detected_fields),
-        )
+        .route("/query", get_post(h::query))
+        .route("/query_range", get_post(h::query_range))
+        .route("/labels", get_post(h::labels))
+        .route("/label/{name}/values", get_post(h::label_values))
+        .route("/series", get_post(h::series))
+        .route("/index/stats", get_post(h::index_stats))
+        .route("/index/volume", get_post(h::volume))
+        .route("/detected_labels", get_post(h::detected_labels))
+        .route("/detected_fields", get_post(h::detected_fields))
         .route(
             "/detected_field/{name}/values",
-            get(h::detected_field_values).post(h::detected_field_values),
+            get_post(h::detected_field_values),
         )
-        .route("/patterns", get(h::patterns).post(h::patterns))
+        .route("/patterns", get_post(h::patterns))
         .route("/drilldown-limits", get(h::drilldown_limits))
         .merge(
             Router::new()
@@ -56,6 +47,11 @@ pub fn router(engine: Engine) -> Router {
         .nest("/loki/api/v1", api)
         .route("/ready", get(|| async { "ready" }))
         .with_state(engine)
+}
+
+/// Loki accepts GET and form POST on its query endpoints.
+fn get_post<H: Handler<T, Engine>, T: 'static>(handler: H) -> MethodRouter<Engine> {
+    get(handler.clone()).post(handler)
 }
 
 /// A failed request; the body is the plain-text message, like Loki's.

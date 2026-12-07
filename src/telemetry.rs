@@ -41,17 +41,13 @@ pub fn trace_layer() -> Trace {
         .on_failure(())
 }
 
-/// Probes and scrapes hit these constantly; they get no span.
-fn is_quiet(path: &str) -> bool {
-    matches!(path, "/ready" | "/metrics")
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct MakeSpan;
 
 impl<B> tower_http::trace::MakeSpan<B> for MakeSpan {
     fn make_span(&mut self, request: &Request<B>) -> Span {
-        if is_quiet(request.uri().path()) {
+        // Probes hit this constantly.
+        if request.uri().path() == "/ready" {
             return Span::none();
         }
         let route = request
