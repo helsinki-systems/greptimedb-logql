@@ -32,7 +32,7 @@ use super::{
     response,
 };
 use crate::{
-    engine::{Direction, Engine, Entry, Prepared, TimeRange, line::LogLine},
+    engine::{Direction, Engine, Prepared, TimeRange, line::LogLine},
     units::NANOS_PER_SEC,
 };
 
@@ -157,7 +157,7 @@ impl Tail<'_> {
         history.reverse();
         let cut = history.first().filter(|_| history.len() == self.limit);
         window.sent_history(to_ns, cut.map(|l| l.ts_ns));
-        if !self.send(socket, history).await {
+        if !self.send(socket, &history).await {
             return Ok(());
         }
 
@@ -190,7 +190,7 @@ impl Tail<'_> {
                     let sent = if lines.is_empty() {
                         socket.send(Message::Ping(Bytes::new())).await.is_ok()
                     } else {
-                        self.send(socket, lines).await
+                        self.send(socket, &lines).await
                     };
                     if !sent {
                         return Ok(());
@@ -201,20 +201,8 @@ impl Tail<'_> {
     }
 
     /// Sends `lines` in messages of at most `limit` lines; `false` if the client is gone.
-    async fn send(&self, socket: &mut WebSocket, lines: Vec<LogLine>) -> bool {
-        let entries: Vec<_> = lines
-            .into_iter()
-            .map(|l| {
-                let entry = Entry {
-                    ts_ns: l.ts_ns,
-                    line: l.line,
-                    metadata: l.metadata,
-                    parsed: l.parsed,
-                };
-                (l.stream, entry)
-            })
-            .collect();
-        for chunk in entries.chunks(self.limit.max(1)) {
+    async fn send(&self, socket: &mut WebSocket, lines: &[LogLine]) -> bool {
+        for chunk in lines.chunks(self.limit.max(1)) {
             let msg = match response::tail(chunk, self.categorize) {
                 Ok(msg) => msg,
                 Err(e) => {

@@ -180,31 +180,13 @@ async fn lines(
         limit,
         ..range_params(0, 3600, 1)
     };
-    let QueryResult::Streams(streams) = query(engine, q, &params)
+    let QueryResult::Streams(got) = query(engine, q, &params)
         .await
         .unwrap_or_else(|e| panic!("{q}: {e}"))
     else {
         panic!("{q}: not streams")
     };
-    let mut entries: Vec<_> = streams
-        .into_iter()
-        .flat_map(|s| {
-            s.entries
-                .into_iter()
-                .map(move |e| (e.ts_ns, s.labels.clone(), e.line))
-        })
-        .collect();
-    entries.sort_by_key(|e| {
-        if direction == Direction::Forward {
-            e.0
-        } else {
-            -e.0
-        }
-    });
-    entries
-        .into_iter()
-        .map(|(_, labels, line)| (labels, line))
-        .collect()
+    got.into_iter().map(|l| (l.stream, l.line)).collect()
 }
 
 fn texts(lines: &[(Labels, String)]) -> Vec<&str> {
@@ -414,15 +396,15 @@ async fn log_queries() {
         limit: 1,
         ..range_params(0, 2, 1)
     };
-    let QueryResult::Streams(streams) = query(&e, r#"{cluster="prod"} | logfmt"#, &params)
+    let QueryResult::Streams(got) = query(&e, r#"{cluster="prod"} | logfmt"#, &params)
         .await
         .unwrap()
     else {
         panic!()
     };
-    assert_eq!(streams.len(), 1);
-    let entry = &streams[0].entries[0];
-    assert_eq!((entry.ts_ns, streams[0].labels.clone()), (T0 + SEC, prod));
+    assert_eq!(got.len(), 1);
+    let entry = &got[0];
+    assert_eq!((entry.ts_ns, &entry.stream), (T0 + SEC, &prod));
     assert_eq!(
         entry.metadata,
         labels(&[("detected_level", "error"), ("pod", "p1")])
@@ -434,11 +416,10 @@ async fn log_queries() {
         direction: Direction::Forward,
         ..range_params(1, 3, 1)
     };
-    let QueryResult::Streams(streams) = query(&e, r#"{cluster="prod"}"#, &params).await.unwrap()
-    else {
+    let QueryResult::Streams(got) = query(&e, r#"{cluster="prod"}"#, &params).await.unwrap() else {
         panic!()
     };
-    assert_eq!(streams[0].entries.len(), 2);
+    assert_eq!(got.len(), 2);
 
     assert!(matches!(
         query(&e, r#"{service_name=~"("}"#, &params).await,

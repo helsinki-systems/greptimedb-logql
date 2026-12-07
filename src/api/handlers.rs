@@ -1,6 +1,6 @@
 //! One handler per Loki endpoint: parse parameters, call the engine, encode.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     Json,
@@ -16,7 +16,7 @@ use super::{
     response::{self, success},
 };
 use crate::{
-    engine::{Direction, Engine, QueryParams, QueryResult, Sample},
+    engine::{Engine, QueryParams, QueryResult, Sample},
     logql,
 };
 
@@ -65,11 +65,8 @@ pub(super) async fn query_range(
 /// Runs the `query` parameter.
 #[tracing::instrument(level = "info", skip_all, fields(query = params.get("query"), instant = qp.instant))]
 async fn run(engine: &Engine, params: &Params, qp: &QueryParams, headers: &HeaderMap) -> Result {
-    let expr = params.query()?;
-    let started = Instant::now();
-    let result = engine.query(&expr, qp).await?;
-    let categorize = categorize(headers);
-    Ok(response::query(&result, qp.direction, categorize, started.elapsed()).into_response())
+    let result = engine.query(&params.query()?, qp).await?;
+    Ok(response::query(&result, categorize(headers)).into_response())
 }
 
 /// `limit`, capped at the configured maximum instead of failing like Loki.
@@ -139,7 +136,6 @@ pub(super) async fn volume(State(engine): State<Engine>, params: Params) -> Resu
     let selector = params.log_query()?.selector;
     let range = params.range(now_ns())?;
     let limit = params.positive("limit", DEFAULT_LIMIT)?;
-    let started = Instant::now();
     let volumes = engine.volume(&selector, range, limit).await?;
     let samples = volumes
         .into_iter()
@@ -150,7 +146,7 @@ pub(super) async fn volume(State(engine): State<Engine>, params: Params) -> Resu
         })
         .collect();
     let result = QueryResult::Vector(samples);
-    Ok(response::query(&result, Direction::Backward, false, started.elapsed()).into_response())
+    Ok(response::query(&result, false).into_response())
 }
 
 #[allow(clippy::cast_precision_loss)] // volumes stay far below 2^53

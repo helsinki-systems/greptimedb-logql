@@ -1,10 +1,8 @@
 //! Log queries: SQL selects the lines, the Rust pipeline runs the stages SQL couldn't.
 
-use std::collections::BTreeMap;
-
 use super::{
-    Engine, Entry, QueryError, QueryParams, Stream,
-    line::{Labels, LogLine},
+    Engine, QueryError, QueryParams,
+    line::LogLine,
     matcher::{self, LabelMatcher},
     pipeline::Pipeline,
     sql::{self, Direction, TimeRange},
@@ -170,13 +168,13 @@ pub(super) async fn select(
 }
 
 /// A log query: up to `limit` (capped at `max_entries`) lines across all streams in
-/// `[start, end)`, grouped by the stream labels left after the pipeline.
+/// `[start, end)`, in `direction` order.
 pub(super) async fn query(
     engine: &Engine,
     schema: &Schema,
     query: &Prepared,
     params: &QueryParams,
-) -> Result<Vec<Stream>, QueryError> {
+) -> Result<Vec<LogLine>, QueryError> {
     let range = if params.instant {
         TimeRange {
             start_ns: params.end_ns - INSTANT_LOOKBACK_NS,
@@ -189,7 +187,7 @@ pub(super) async fn query(
         }
     };
     let limit = params.limit.min(engine.limits.max_entries);
-    let lines = select(
+    select(
         engine,
         schema,
         query,
@@ -198,18 +196,5 @@ pub(super) async fn query(
         limit,
         |_| true,
     )
-    .await?;
-    let mut streams: BTreeMap<Labels, Vec<Entry>> = BTreeMap::new();
-    for line in lines {
-        streams.entry(line.stream).or_default().push(Entry {
-            ts_ns: line.ts_ns,
-            line: line.line,
-            metadata: line.metadata,
-            parsed: line.parsed,
-        });
-    }
-    Ok(streams
-        .into_iter()
-        .map(|(labels, entries)| Stream { labels, entries })
-        .collect())
+    .await
 }

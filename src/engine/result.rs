@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use crate::{
-    engine::{line::Labels, sql::Direction},
+    engine::{
+        line::{Labels, LogLine},
+        sql::Direction,
+    },
     greptime,
 };
 
@@ -24,27 +27,14 @@ pub struct QueryParams {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueryResult {
-    Streams(Vec<Stream>),
+    /// Lines in query direction
+    Streams(Vec<LogLine>),
     Matrix(Vec<Series>),
     Vector(Vec<Sample>),
-    Scalar { ts_ns: i64, value: f64 },
-}
-
-/// Lines sharing one set of stream (indexed) labels, ordered by the query direction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stream {
-    pub labels: Labels,
-    pub entries: Vec<Entry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub ts_ns: i64,
-    pub line: String,
-    /// Structured metadata, incl. `detected_level`
-    pub metadata: Labels,
-    /// Labels extracted by the pipeline
-    pub parsed: Labels,
+    Scalar {
+        ts_ns: i64,
+        value: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

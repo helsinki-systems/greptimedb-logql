@@ -1,11 +1,15 @@
 //! Loki's JSON encoding of query results (`pkg/util/marshal`).
 
-use std::{borrow::Cow, collections::BTreeMap, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap};
 
 use axum::Json;
 use serde::{Serialize, Serializer, ser::SerializeTuple as _};
+use serde_json::{Value, json};
 
-use crate::engine::{Direction, Entry, FieldSummary, QueryResult, Stream, line::Labels};
+use crate::engine::{
+    FieldSummary, QueryResult,
+    line::{Labels, LogLine},
+};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Success<T> {
@@ -24,21 +28,9 @@ pub(crate) fn success<T: Serialize>(data: T) -> Json<Success<T>> {
 /// The body of `query` and `query_range`. With `categorize`, entries are 3-tuples carrying
 /// structured metadata and parsed labels apart from the stream labels; without, those labels
 /// are folded into the stream labels like Loki does for clients that don't ask for it.
-pub(crate) fn query(
-    result: &QueryResult,
-    direction: Direction,
-    categorize: bool,
-    exec_time: Duration,
-) -> Json<Success<impl Serialize + '_>> {
-    let (result_type, json, returned) = match result {
-        QueryResult::Streams(streams) => {
-            let returned = streams.iter().map(|s| s.entries.len()).sum();
-            (
-                "streams",
-                ResultJson::Streams(stream_json(streams, direction, categorize)),
-                returned,
-            )
-        }
+pub(crate) fn query(result: &QueryResult, categorize: bool) -> Json<Success<impl Serialize + '_>> {
+    let (result_type, json) = match result {
+        QueryResult::Streams(lines) => ("streams", ResultJson::Streams(streams(lines, categorize))),
         QueryResult::Matrix(series) => {
             let json = series
                 .iter()
@@ -47,7 +39,7 @@ pub(crate) fn query(
                     values: s.points.iter().map(|&(t, v)| Point(t, v)).collect(),
                 })
                 .collect();
-            ("matrix", ResultJson::Matrix(json), series.len())
+            ("matrix", ResultJson::Matrix(json))
         }
         QueryResult::Vector(samples) => {
             let json = samples
@@ -57,23 +49,16 @@ pub(crate) fn query(
                     value: Point(s.ts_ns, s.value),
                 })
                 .collect();
-            ("vector", ResultJson::Vector(json), samples.len())
+            ("vector", ResultJson::Vector(json))
         }
         QueryResult::Scalar { ts_ns, value } => {
-            ("scalar", ResultJson::Scalar(Point(*ts_ns, *value)), 1)
+            ("scalar", ResultJson::Scalar(Point(*ts_ns, *value)))
         }
     };
     success(QueryData {
         result_type,
         result: json,
         encoding_flags: categorize.then_some(["categorize-labels"]),
-        stats: StatsJson {
-            summary: Summary {
-                exec_time: exec_time.as_secs_f64(),
-                queue_time: 0.0,
-                total_entries_returned: returned,
-            },
-        },
     })
 }
 
@@ -84,7 +69,6 @@ struct QueryData<'a> {
     result: ResultJson<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encoding_flags: Option<[&'static str; 1]>,
-    stats: StatsJson,
 }
 
 #[derive(Serialize)]
@@ -97,50 +81,25 @@ enum ResultJson<'a> {
 }
 
 #[derive(Serialize)]
-struct StatsJson {
-    summary: Summary,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Summary {
-    /// Seconds
-    exec_time: f64,
-    queue_time: f64,
-    total_entries_returned: usize,
-}
-
-#[derive(Serialize)]
 struct StreamJson<'a> {
     stream: Cow<'a, Labels>,
-    values: Values<'a>,
-}
-
-struct Values<'a> {
-    entries: Vec<&'a Entry>,
-    categorize: bool,
-}
-
-impl Serialize for Values<'_> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(self.entries.iter().map(|e| EntryJson(e, self.categorize)))
-    }
+    values: Vec<EntryJson<'a>>,
 }
 
 /// `["<ns>", "line"]` or `["<ns>", "line", {"structuredMetadata": …, "parsed": …}]`
-struct EntryJson<'a>(&'a Entry, bool);
+struct EntryJson<'a>(&'a LogLine, bool);
 
 impl<'a> Serialize for EntryJson<'a> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let EntryJson(e, categorize) = *self;
+        let EntryJson(l, categorize) = *self;
         let mut t = s.serialize_tuple(if categorize { 3 } else { 2 })?;
-        t.serialize_element(&e.ts_ns.to_string())?;
-        t.serialize_element(&e.line)?;
+        t.serialize_element(&l.ts_ns.to_string())?;
+        t.serialize_element(&l.line)?;
         if categorize {
             let non_empty = |labels: &'a Labels| Some(labels).filter(|l| !l.is_empty());
             t.serialize_element(&Categories {
-                structured_metadata: non_empty(&e.metadata),
-                parsed: non_empty(&e.parsed),
+                structured_metadata: non_empty(&l.metadata),
+                parsed: non_empty(&l.parsed),
             })?;
         }
         t.end()
@@ -156,66 +115,34 @@ struct Categories<'a> {
     parsed: Option<&'a Labels>,
 }
 
-fn stream_json(streams: &[Stream], direction: Direction, categorize: bool) -> Vec<StreamJson<'_>> {
-    if categorize {
-        return streams
-            .iter()
-            .map(|s| StreamJson {
-                stream: Cow::Borrowed(&s.labels),
-                values: Values {
-                    entries: s.entries.iter().collect(),
-                    categorize,
-                },
-            })
-            .collect();
-    }
-    // Entries with different metadata or parsed labels end up in different streams.
-    let mut groups: BTreeMap<Cow<'_, Labels>, Vec<&Entry>> = BTreeMap::new();
-    for stream in streams {
-        for entry in &stream.entries {
-            groups
-                .entry(merged(&stream.labels, entry))
-                .or_default()
-                .push(entry);
-        }
+/// `lines` (in query direction) grouped into streams, sorted by labels. Without `categorize`,
+/// lines with different metadata or parsed labels end up in different streams.
+fn streams(lines: &[LogLine], categorize: bool) -> Vec<StreamJson<'_>> {
+    let mut groups: BTreeMap<Cow<'_, Labels>, Vec<EntryJson<'_>>> = BTreeMap::new();
+    for line in lines {
+        groups
+            .entry(stream(line, categorize))
+            .or_default()
+            .push(EntryJson(line, categorize));
     }
     groups
         .into_iter()
-        .map(|(stream, mut entries)| {
-            match direction {
-                Direction::Forward => entries.sort_by_key(|e| e.ts_ns),
-                Direction::Backward => entries.sort_by_key(|e| std::cmp::Reverse(e.ts_ns)),
-            }
-            StreamJson {
-                stream,
-                values: Values {
-                    entries,
-                    categorize,
-                },
-            }
-        })
+        .map(|(stream, values)| StreamJson { stream, values })
         .collect()
 }
 
-/// Stream labels plus the entry's metadata and parsed labels.
-fn merged<'a>(labels: &'a Labels, entry: &Entry) -> Cow<'a, Labels> {
-    if entry.metadata.is_empty() && entry.parsed.is_empty() {
-        return Cow::Borrowed(labels);
+/// The stream labels; without `categorize` plus metadata and parsed labels.
+fn stream(line: &LogLine, categorize: bool) -> Cow<'_, Labels> {
+    if categorize || (line.metadata.is_empty() && line.parsed.is_empty()) {
+        Cow::Borrowed(&line.stream)
+    } else {
+        Cow::Owned(line.all_labels())
     }
-    let mut all = labels.clone();
-    all.extend(
-        entry
-            .metadata
-            .iter()
-            .chain(&entry.parsed)
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    Cow::Owned(all)
 }
 
-/// A `/tail` message: one stream per entry, in the given order, like Loki's tailer.
+/// A `/tail` message: one stream per line, in the given order, like Loki's tailer.
 /// `categorize` works as for [`query`].
-pub(crate) fn tail(entries: &[(Labels, Entry)], categorize: bool) -> serde_json::Result<String> {
+pub(crate) fn tail(lines: &[LogLine], categorize: bool) -> serde_json::Result<String> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Message<'a> {
@@ -223,18 +150,11 @@ pub(crate) fn tail(entries: &[(Labels, Entry)], categorize: bool) -> serde_json:
         #[serde(skip_serializing_if = "Option::is_none")]
         encoding_flags: Option<[&'static str; 1]>,
     }
-    let streams = entries
+    let streams = lines
         .iter()
-        .map(|(labels, entry)| StreamJson {
-            stream: if categorize {
-                Cow::Borrowed(labels)
-            } else {
-                merged(labels, entry)
-            },
-            values: Values {
-                entries: vec![entry],
-                categorize,
-            },
+        .map(|line| StreamJson {
+            stream: stream(line, categorize),
+            values: vec![EntryJson(line, categorize)],
         })
         .collect();
     serde_json::to_string(&Message {
@@ -285,7 +205,7 @@ pub(crate) fn format_value(v: f64) -> String {
 }
 
 /// Body of `detected_fields`.
-pub(crate) fn detected_fields(fields: &[FieldSummary], limit: usize) -> Json<impl Serialize + '_> {
+pub(crate) fn detected_fields(fields: &[FieldSummary], limit: usize) -> Json<Value> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Field<'a> {
@@ -298,12 +218,7 @@ pub(crate) fn detected_fields(fields: &[FieldSummary], limit: usize) -> Json<imp
         #[serde(skip_serializing_if = "Option::is_none")]
         json_path: Option<&'a [String]>,
     }
-    #[derive(Serialize)]
-    struct Body<'a> {
-        fields: Vec<Field<'a>>,
-        limit: usize,
-    }
-    let fields = fields
+    let fields: Vec<_> = fields
         .iter()
         .map(|f| Field {
             label: &f.label,
@@ -313,13 +228,11 @@ pub(crate) fn detected_fields(fields: &[FieldSummary], limit: usize) -> Json<imp
             json_path: Some(f.json_path.as_slice()).filter(|p| !p.is_empty()),
         })
         .collect();
-    Json(Body { fields, limit })
+    Json(json!({ "fields": fields, "limit": limit }))
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
     use super::*;
     use crate::engine::{Sample, Series};
 
@@ -332,61 +245,51 @@ mod tests {
             .collect()
     }
 
-    fn entry(ts_ns: i64, line: &str, metadata: &[(&str, &str)], parsed: &[(&str, &str)]) -> Entry {
-        Entry {
+    fn line(
+        ts_ns: i64,
+        stream: &[(&str, &str)],
+        line: &str,
+        metadata: &[(&str, &str)],
+        parsed: &[(&str, &str)],
+    ) -> LogLine {
+        LogLine {
             ts_ns,
             line: line.into(),
+            stream: labels(stream),
             metadata: labels(metadata),
             parsed: labels(parsed),
         }
     }
 
-    /// `data` of the encoded result, without the timing-dependent stats.
-    fn data(result: &QueryResult, direction: Direction, categorize: bool) -> Value {
-        let mut body =
-            serde_json::to_value(&query(result, direction, categorize, Duration::ZERO).0).unwrap();
+    fn data(result: &QueryResult, categorize: bool) -> Value {
+        let mut body = serde_json::to_value(&query(result, categorize).0).unwrap();
         assert_eq!(body["status"], "success");
-        assert_eq!(body["data"]["stats"]["summary"]["execTime"], 0.0);
-        body["data"].as_object_mut().unwrap().remove("stats");
         body["data"].take()
     }
 
+    /// Newest first.
     fn streams() -> QueryResult {
+        let api = &[("app", "api")];
+        let error = &[("detected_level", "error")];
+        let status = &[("status", "500")];
         QueryResult::Streams(vec![
-            Stream {
-                labels: labels(&[("app", "api")]),
-                entries: vec![
-                    entry(
-                        3 * SEC,
-                        "c",
-                        &[("detected_level", "error")],
-                        &[("status", "500")],
-                    ),
-                    entry(2 * SEC, "b", &[], &[]),
-                    entry(
-                        SEC,
-                        "a",
-                        &[("detected_level", "error")],
-                        &[("status", "500")],
-                    ),
-                ],
-            },
-            Stream {
-                labels: labels(&[("app", "web")]),
-                entries: vec![entry(
-                    1_700_000_000_123_456_789,
-                    "x",
-                    &[("trace_id", "t1")],
-                    &[],
-                )],
-            },
+            line(
+                1_700_000_000_123_456_789,
+                &[("app", "web")],
+                "x",
+                &[("trace_id", "t1")],
+                &[],
+            ),
+            line(3 * SEC, api, "c", error, status),
+            line(2 * SEC, api, "b", &[], &[]),
+            line(SEC, api, "a", error, status),
         ])
     }
 
     #[test]
     fn streams_categorized() {
         assert_eq!(
-            data(&streams(), Direction::Backward, true),
+            data(&streams(), true),
             json!({
                 "resultType": "streams",
                 "encodingFlags": ["categorize-labels"],
@@ -407,7 +310,7 @@ mod tests {
     #[test]
     fn streams_folded() {
         assert_eq!(
-            data(&streams(), Direction::Backward, false),
+            data(&streams(), false),
             json!({
                 "resultType": "streams",
                 "result": [
@@ -423,41 +326,31 @@ mod tests {
     }
 
     #[test]
-    fn streams_regrouped_in_direction() {
+    fn streams_regrouped() {
         // Two streams that only differ by a label the merge overrides end up in one.
         let streams = QueryResult::Streams(vec![
-            Stream {
-                labels: labels(&[("a", "1")]),
-                entries: vec![entry(SEC, "x", &[], &[("a", "2")])],
-            },
-            Stream {
-                labels: labels(&[("a", "2")]),
-                entries: vec![entry(0, "y", &[], &[]), entry(2 * SEC, "z", &[], &[])],
-            },
+            line(0, &[("a", "2")], "y", &[], &[]),
+            line(SEC, &[("a", "1")], "x", &[], &[("a", "2")]),
+            line(2 * SEC, &[("a", "2")], "z", &[], &[]),
         ]);
-        let got = data(&streams, Direction::Forward, false);
         assert_eq!(
-            got["result"],
+            data(&streams, false)["result"],
             json!([{"stream": {"a": "2"}, "values": [["0", "y"], ["1000000000", "x"], ["2000000000", "z"]]}])
         );
         assert_eq!(
-            data(&QueryResult::Streams(vec![]), Direction::Forward, true)["result"],
+            data(&QueryResult::Streams(vec![]), true)["result"],
             json!([])
         );
     }
 
     #[test]
     fn tail_messages() {
-        let entries = [
-            (
-                labels(&[("app", "api")]),
-                entry(SEC, "a", &[("pod", "p1")], &[]),
-            ),
-            (labels(&[("app", "web")]), entry(2 * SEC, "b", &[], &[])),
+        let lines = [
+            line(SEC, &[("app", "api")], "a", &[("pod", "p1")], &[]),
+            line(2 * SEC, &[("app", "web")], "b", &[], &[]),
         ];
-        let msg = |categorize| {
-            serde_json::from_str::<Value>(&tail(&entries, categorize).unwrap()).unwrap()
-        };
+        let msg =
+            |categorize| serde_json::from_str::<Value>(&tail(&lines, categorize).unwrap()).unwrap();
         assert_eq!(
             msg(false),
             json!({"streams": [
@@ -488,7 +381,7 @@ mod tests {
             ],
         }]);
         assert_eq!(
-            data(&matrix, Direction::Backward, true),
+            data(&matrix, true),
             json!({
                 "resultType": "matrix",
                 "encodingFlags": ["categorize-labels"],
@@ -513,7 +406,7 @@ mod tests {
             },
         ]);
         assert_eq!(
-            data(&vector, Direction::Backward, false),
+            data(&vector, false),
             json!({
                 "resultType": "vector",
                 "result": [
@@ -528,7 +421,7 @@ mod tests {
             value: f64::INFINITY,
         };
         assert_eq!(
-            data(&scalar, Direction::Backward, false),
+            data(&scalar, false),
             json!({"resultType": "scalar", "result": [10, "+Inf"]})
         );
     }
@@ -540,9 +433,7 @@ mod tests {
             ts_ns: 4_000_000_000 * SEC,
             value: 2.0,
         }]);
-        let body =
-            serde_json::to_string(&query(&vector, Direction::Backward, true, Duration::ZERO).0)
-                .unwrap();
+        let body = serde_json::to_string(&query(&vector, true).0).unwrap();
         assert!(body.starts_with(r#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[4000000000,"2"]}]"#), "{body}");
     }
 

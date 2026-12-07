@@ -27,9 +27,7 @@ use crate::{
 };
 
 pub use logs::Prepared;
-pub use result::{
-    Entry, FieldSummary, Pattern, QueryError, QueryParams, QueryResult, Sample, Series, Stream,
-};
+pub use result::{FieldSummary, Pattern, QueryError, QueryParams, QueryResult, Sample, Series};
 pub use sql::{Direction, Stats, TimeRange};
 
 use line::{Labels, LogLine};
@@ -80,12 +78,12 @@ impl Engine {
         match expr {
             Expr::Log(log) => {
                 let query = Prepared::new(log)?;
-                let streams = self
+                let lines = self
                     .on_table(range, async |schema| {
                         logs::query(self, schema, &query, params).await
                     })
                     .await?;
-                Ok(QueryResult::Streams(streams))
+                Ok(QueryResult::Streams(lines))
             }
             Expr::Sample(sample) => self.metric(sample, params, range).await,
         }
