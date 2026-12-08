@@ -160,7 +160,7 @@ fn invalid(name: &str, msg: &str) -> ApiError {
 pub(crate) fn now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .map_or(0, crate::units::nanos)
 }
 
 /// Loki's `parseTimestamp`. A value with a `.` is float seconds, kept to the millisecond. An

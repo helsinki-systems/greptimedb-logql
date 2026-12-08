@@ -76,9 +76,10 @@ impl TimeRange {
     /// The last `window` of the range.
     #[must_use]
     pub fn last(self, window: Duration) -> Self {
-        let window = i64::try_from(window.as_nanos()).unwrap_or(i64::MAX);
         Self {
-            start_ns: self.start_ns.max(self.end_ns.saturating_sub(window)),
+            start_ns: self
+                .start_ns
+                .max(self.end_ns.saturating_sub(crate::units::nanos(window))),
             ..self
         }
     }
@@ -646,7 +647,6 @@ mod tests {
             end_ns: 1000,
         };
         assert_eq!(range.last(Duration::from_nanos(300)).start_ns, 700);
-        assert_eq!(range.last(Duration::from_nanos(5000)), range);
         assert_eq!(range.last(Duration::MAX), range);
     }
 

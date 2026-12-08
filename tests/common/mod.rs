@@ -18,7 +18,8 @@ pub(crate) fn ts(offset_s: i64) -> String {
     (T0 + offset_s * SEC).to_string()
 }
 
-/// Default limits, but label lookups see the whole range: the test data is at its start.
+/// Default limits with a day-long metadata window, because the test data sits at the start of
+/// each range.
 pub(crate) fn limits() -> Limits {
     Limits {
         metadata_window: Duration::from_hours(24),

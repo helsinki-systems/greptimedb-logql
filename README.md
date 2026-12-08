@@ -151,10 +151,9 @@ GreptimeDB. The service runs everything else on the fetched rows, up to `--max-s
   `[61s]` at a 60s step, instead of approximating it.
 - Series labels include structured metadata, as in Loki 3. A bare `count_over_time` over lines
   with trace ids returns one series per id. Use `sum by (…)` to aggregate.
-- Label lookups (`labels`, label values, `series`, `detected_labels`) only scan the last
-  `--metadata-window` of their range. GreptimeDB has no index of streams, so it reads every row
-  in the range, and Grafana asks for six hours. Labels that only occur earlier don't show up in
-  the label browser, but queries still find them.
+- Label lookups only scan the last `--metadata-window` of their range. GreptimeDB reads every
+  row in the range, and Grafana asks for six hours. Labels that only occur earlier don't show up
+  in the label browser, but queries still find them.
 - `detected_labels` doesn't hide ID-like labels. `detected_fields` samples the newest 1000 lines.
 - When the service scans rows itself, lines that share a timestamp at a page boundary may repeat
   or be skipped.

@@ -169,6 +169,11 @@ pub(crate) fn go_duration(input: &str) -> Result<i64, String> {
 }
 
 /// A Go duration in seconds, like `time.Duration.Seconds`.
+/// `d` in nanoseconds, at most `i64::MAX`.
+pub(crate) fn nanos(d: Duration) -> i64 {
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn duration_seconds(nanos: i64) -> f64 {
     i64_to_f64(nanos / NANOS_PER_SEC) + i64_to_f64(nanos % NANOS_PER_SEC) / 1e9
 }

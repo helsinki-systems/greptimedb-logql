@@ -137,7 +137,7 @@ fn patterns(mut lines: Vec<Sampled>, step: Duration) -> Vec<Pattern> {
 
 /// Bucket width, which is `step` but at least [`MIN_STEP`].
 fn step_ns(step: Duration) -> i64 {
-    i64::try_from(step.max(MIN_STEP).as_nanos()).unwrap_or(i64::MAX)
+    crate::units::nanos(step.max(MIN_STEP))
 }
 
 /// Loki's pattern level, which is the lowercased `detected_level` if it's a known level, else

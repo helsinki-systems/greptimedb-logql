@@ -66,7 +66,7 @@ pub(crate) fn query(result: &QueryResult, categorize: bool) -> Json<Success<impl
 #[serde(rename_all = "camelCase")]
 struct QueryData<'a> {
     result_type: &'static str,
-    /// Before `result`: Grafana's streaming parser reads the values according to it.
+    /// Grafana's parser reads `result` in one pass, so the flags have to come first.
     #[serde(skip_serializing_if = "Option::is_none")]
     encoding_flags: Option<[&'static str; 1]>,
     result: ResultJson<'a>,
@@ -256,8 +256,14 @@ mod tests {
         }
     }
 
+    /// The response's `data`. Grafana needs `encodingFlags` before `result`, which `Value`
+    /// can't show, so the text is checked for it.
     fn data(result: &QueryResult, categorize: bool) -> Value {
-        let mut body = serde_json::to_value(&query(result, categorize).0).unwrap();
+        let text = serde_json::to_string(&query(result, categorize).0).unwrap();
+        if categorize {
+            assert!(text.find("encodingFlags").unwrap() < text.find("\"result\"").unwrap());
+        }
+        let mut body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["status"], "success");
         body["data"].take()
     }
@@ -344,8 +350,13 @@ mod tests {
             line(SEC, &[("app", "api")], "a", &[("pod", "p1")], &[]),
             line(2 * SEC, &[("app", "web")], "b", &[], &[]),
         ];
-        let msg =
-            |categorize| serde_json::from_str::<Value>(&tail(&lines, categorize).unwrap()).unwrap();
+        let msg = |categorize| {
+            let text = tail(&lines, categorize).unwrap();
+            if categorize {
+                assert!(text.find("encodingFlags").unwrap() < text.find("streams").unwrap());
+            }
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
         assert_eq!(
             msg(false),
             json!({"streams": [

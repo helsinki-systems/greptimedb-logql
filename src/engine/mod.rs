@@ -65,6 +65,18 @@ impl Engine {
         }
     }
 
+    /// [`Self::on_table`] for label lookups. `f` gets only the last `metadata_window` of
+    /// `range`, because GreptimeDB reads every row in it.
+    async fn on_labels<T: Default>(
+        &self,
+        range: TimeRange,
+        f: impl AsyncFnOnce(&Schema, TimeRange) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
+        let narrow = range.last(self.limits.metadata_window);
+        self.on_table(range, async |schema| f(schema, narrow).await)
+            .await
+    }
+
     /// Serves `query` and `query_range`. Log queries return `Streams`. Metric queries return
     /// `Matrix` for a range and `Vector` or `Scalar` for an instant.
     pub async fn query(
@@ -150,9 +162,8 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
-        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector.unwrap_or_default())?;
-        self.on_table(range, async |schema| {
+        self.on_labels(range, async |schema, range| {
             metadata::labels(self, schema, &selector, range).await
         })
         .await
@@ -165,9 +176,8 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
-        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector.unwrap_or_default())?;
-        self.on_table(range, async |schema| {
+        self.on_labels(range, async |schema, range| {
             metadata::label_values(self, schema, name, &selector, range).await
         })
         .await
@@ -179,12 +189,11 @@ impl Engine {
         selectors: &[Vec<Matcher>],
         range: TimeRange,
     ) -> Result<Vec<Labels>, QueryError> {
-        let range = range.last(self.limits.metadata_window);
         let selectors = selectors
             .iter()
             .map(|s| matcher::compile(s))
             .collect::<Result<Vec<_>, _>>()?;
-        self.on_table(range, async |schema| {
+        self.on_labels(range, async |schema, range| {
             metadata::series(self, schema, &selectors, range).await
         })
         .await
@@ -220,9 +229,8 @@ impl Engine {
         selector: &[Matcher],
         range: TimeRange,
     ) -> Result<Vec<(String, u64)>, QueryError> {
-        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector)?;
-        self.on_table(range, async |schema| {
+        self.on_labels(range, async |schema, range| {
             metadata::detected_labels(self, schema, &selector, range).await
         })
         .await
