@@ -17,7 +17,7 @@ mod range;
 pub mod result;
 pub mod sql;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use futures_util::future::try_join_all;
 
@@ -112,7 +112,7 @@ impl Engine {
         let regexes = eval::label_regexes(expr)?;
         let ranges = eval::range_aggs(expr)
             .into_iter()
-            .map(|(r, grouping)| range::RangeQuery::new(r, grouping))
+            .map(|(r, grouping)| range::RangeQuery::new(r, grouping).map(Arc::new))
             .collect::<Result<Vec<_>, _>>()?;
         // `vector(1)+vector(1)` (Grafana's health check) needs no table.
         let fetched = if ranges.is_empty() {

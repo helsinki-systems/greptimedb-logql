@@ -7,12 +7,18 @@
 //!   sums per series and bucket (`bucket_counts`), and each window is a sum of whole buckets.
 //!   Buckets are `gcd(range, step)` wide and end on window ends, so the windows are exact. The
 //!   grouping a parent `sum by` injects goes into SQL.
-//! - Slow path. Everything else fetches the lines and runs the pipeline in Rust.
+//! - Slow path. Everything else fetches the lines and runs the pipeline in Rust, on the
+//!   blocking pool while the next page is fetched.
 //!
 //! Series labels are all labels of a line after the pipeline: stream labels, structured
 //! metadata including `detected_level`, and parsed labels (Loki 3). Both paths agree on that.
 
-use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::{
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+    sync::Arc,
+};
+
+use futures_util::future::try_join;
 
 use super::{
     Engine, QueryError,
@@ -33,10 +39,11 @@ const MAX_BUCKETS: i64 = 50_000;
 /// samples, so few large pages beat many small ones.
 const PAGE: usize = 50_000;
 
-/// A range aggregation, compiled and checked before anything runs.
+/// A range aggregation, compiled and checked before anything runs. Owned, so the slow path can
+/// share it with the blocking pool.
 #[derive(Debug)]
-pub(super) struct RangeQuery<'a> {
-    r: &'a RangeAgg,
+pub(super) struct RangeQuery {
+    r: RangeAgg,
     /// The effective grouping, see `eval::range_aggs`
     grouping: Option<Grouping>,
     log: Prepared,
@@ -44,10 +51,10 @@ pub(super) struct RangeQuery<'a> {
     window: Window,
 }
 
-impl<'a> RangeQuery<'a> {
-    pub(super) fn new(r: &'a RangeAgg, grouping: Option<Grouping>) -> Result<Self, QueryError> {
+impl RangeQuery {
+    pub(super) fn new(r: &RangeAgg, grouping: Option<Grouping>) -> Result<Self, QueryError> {
         Ok(Self {
-            r,
+            r: r.clone(),
             grouping,
             log: Prepared::new(&r.log)?,
             unwrapper: r
@@ -62,7 +69,7 @@ impl<'a> RangeQuery<'a> {
 
     /// The tracks while there is no table, so no data.
     pub(super) fn no_table(&self, steps: &Steps) -> Vec<Track> {
-        absent(self.r, Vec::new(), steps)
+        absent(&self.r, Vec::new(), steps)
     }
 }
 
@@ -70,10 +77,10 @@ impl<'a> RangeQuery<'a> {
 pub(super) async fn fetch(
     engine: &Engine,
     schema: &Schema,
-    q: &RangeQuery<'_>,
+    q: &Arc<RangeQuery>,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
-    let r = q.r;
+    let r = &q.r;
     let pushed = sql::pushdown(schema, &q.log);
     let countable = matches!(
         r.op,
@@ -205,11 +212,11 @@ fn gcd(a: i64, b: i64) -> i64 {
 async fn fast(
     engine: &Engine,
     schema: &Schema,
-    q: &RangeQuery<'_>,
+    q: &RangeQuery,
     conditions: &[String],
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
-    let (r, grouping, window) = (q.r, q.grouping.as_ref(), q.window);
+    let (r, grouping, window) = (&q.r, q.grouping.as_ref(), q.window);
     let unit = schema.time_unit.nanos();
     let (width, origin, count) = buckets(window, steps, unit)?;
     let group = match grouping {
@@ -325,25 +332,24 @@ fn line_labels(line: &LogLine, grouping: Option<&Grouping>, unwrapped: Option<&s
 async fn slow(
     engine: &Engine,
     schema: &Schema,
-    q: &RangeQuery<'_>,
+    q: &Arc<RangeQuery>,
     pushed: &sql::Pushdown,
     steps: &Steps,
 ) -> Result<Vec<Track>, QueryError> {
-    let (r, grouping, window) = (q.r, q.grouping.as_ref(), q.window);
-    let keep_errors = keeps_errors(r);
-    let max_rows = engine.limits.max_scan_rows;
+    let (r, window) = (&q.r, q.window);
+    let (max_rows, max_series) = (engine.limits.max_scan_rows, engine.limits.max_series);
     let mut scan = Scan::new(
         &engine.client,
-        schema,
+        Arc::new(schema.clone()),
         &pushed.conditions,
         window.cover(steps),
         Direction::Forward,
     );
-    let mut samples: HashMap<Labels, Vec<(i64, f64)>> = HashMap::new();
+    // One row more than allowed tells whether there were too many.
+    let page = |scan: &Scan<'_>| PAGE.min(max_rows.saturating_add(1).saturating_sub(scan.rows));
+    let mut lines = scan.next(page(&scan)).await?;
+    let mut samples = HashMap::new();
     loop {
-        // One row more than allowed tells whether there were too many.
-        let budget = max_rows.saturating_add(1).saturating_sub(scan.rows);
-        let lines = scan.next(PAGE.min(budget)).await?;
         if scan.rows > max_rows {
             return Err(QueryError::Limit(format!(
                 "query needs more than {max_rows} log lines; narrow the time range or the selector, or use \
@@ -353,31 +359,16 @@ async fn slow(
         if lines.is_empty() {
             break;
         }
-        for mut line in lines {
-            let Some(value) = sample(q, &pushed.remaining, &mut line) else {
-                continue;
-            };
-            let labels = if r.op == RangeOp::AbsentOverTime {
-                Labels::new()
-            } else {
-                line_labels(&line, grouping, r.unwrap.as_ref().map(|u| u.label.as_str()))
-            };
-            if let Some(err) = labels.get(ERROR).filter(|e| !e.is_empty() && !keep_errors) {
-                return Err(QueryError::BadRequest(format!(
-                    "pipeline error: '{err}' for series: '{}'. Use a label filter to skip it (e.g. | {ERROR}!=\"{err}\"), \
-                     or | {ERROR}=\"\" to skip all errors",
-                    format_labels(&labels)
-                )));
-            }
-            let series = samples.len();
-            match samples.entry(labels) {
-                Entry::Occupied(e) => e.into_mut().push((line.ts_ns, value)),
-                Entry::Vacant(e) => {
-                    check_series(series + 1, engine.limits.max_series)?;
-                    e.insert(vec![(line.ts_ns, value)]);
-                }
-            }
-        }
+        // The next page is fetched meanwhile; an error drops that fetch.
+        let (q, remaining) = (Arc::clone(q), pushed.remaining.clone());
+        let sampling = crate::blocking(move || {
+            add_samples(&q, &remaining, lines, &mut samples, max_series).map(|()| samples)
+        });
+        let max = page(&scan);
+        let fetch = async { Ok::<_, QueryError>(scan.next(max).await) };
+        let next;
+        (samples, next) = try_join(sampling, fetch).await?;
+        lines = next?;
     }
     tracing::debug!(
         path = "slow",
@@ -401,9 +392,48 @@ async fn slow(
         .collect())
 }
 
+/// Adds the samples of `lines` after the `remaining` stages. Fails on a pipeline error the query
+/// doesn't filter on and on too many series.
+fn add_samples(
+    q: &RangeQuery,
+    remaining: &[usize],
+    lines: Vec<LogLine>,
+    samples: &mut HashMap<Labels, Vec<(i64, f64)>>,
+    max_series: usize,
+) -> Result<(), QueryError> {
+    let (r, grouping) = (&q.r, q.grouping.as_ref());
+    let keep_errors = keeps_errors(r);
+    for mut line in lines {
+        let Some(value) = sample(q, remaining, &mut line) else {
+            continue;
+        };
+        let labels = if r.op == RangeOp::AbsentOverTime {
+            Labels::new()
+        } else {
+            line_labels(&line, grouping, r.unwrap.as_ref().map(|u| u.label.as_str()))
+        };
+        if let Some(err) = labels.get(ERROR).filter(|e| !e.is_empty() && !keep_errors) {
+            return Err(QueryError::BadRequest(format!(
+                "pipeline error: '{err}' for series: '{}'. Use a label filter to skip it (e.g. | {ERROR}!=\"{err}\"), \
+                 or | {ERROR}=\"\" to skip all errors",
+                format_labels(&labels)
+            )));
+        }
+        let series = samples.len();
+        match samples.entry(labels) {
+            Entry::Occupied(e) => e.into_mut().push((line.ts_ns, value)),
+            Entry::Vacant(e) => {
+                check_series(series + 1, max_series)?;
+                e.insert(vec![(line.ts_ns, value)]);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The sample a line contributes after the `remaining` stages: the unwrapped value, else 1 or
 /// its bytes.
-fn sample(q: &RangeQuery<'_>, remaining: &[usize], line: &mut LogLine) -> Option<f64> {
+fn sample(q: &RangeQuery, remaining: &[usize], line: &mut LogLine) -> Option<f64> {
     if !q.log.pipeline.process_only(remaining, line) {
         return None;
     }
