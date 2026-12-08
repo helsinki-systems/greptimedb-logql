@@ -68,10 +68,7 @@ pub(super) async fn query(
     .await?;
     let lines = lines.into_iter().map(Sampled::from).collect();
     // Clustering is CPU-bound, so it stays off the async workers.
-    match tokio::task::spawn_blocking(move || patterns(lines, step)).await {
-        Ok(patterns) => Ok(patterns),
-        Err(e) => std::panic::resume_unwind(e.into_panic()),
-    }
+    Ok(crate::blocking(move || patterns(lines, step)).await)
 }
 
 /// What clustering needs of a line.
