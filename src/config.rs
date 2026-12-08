@@ -97,6 +97,11 @@ pub struct Limits {
     /// How often a live tail polls GreptimeDB for new lines
     #[arg(long, env = "TAIL_POLL_INTERVAL", default_value = "1s", value_parser = parse_duration)]
     pub tail_poll_interval: Duration,
+
+    /// Label lookups (`labels`, label values, `series`, `detected_labels`) only scan this much
+    /// of the end of their range, because GreptimeDB reads every row in it
+    #[arg(long, env = "METADATA_WINDOW", default_value = "15m", value_parser = parse_duration)]
+    pub metadata_window: Duration,
 }
 
 impl Default for Limits {
@@ -108,6 +113,7 @@ impl Default for Limits {
             max_points: 11_000,
             max_tails: 32,
             tail_poll_interval: Duration::from_secs(1),
+            metadata_window: Duration::from_mins(15),
         }
     }
 }

@@ -10,7 +10,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use common::{SEC, T0, ts};
-use greptime_logql::{api, config::Limits, engine::Engine};
+use greptime_logql::{api, engine::Engine};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -38,7 +38,7 @@ async fn app(name: &str) -> Option<Router> {
         },
     ]);
     common::push(&cfg, streams).await;
-    Some(api::router(Engine::new(&cfg, Limits::default()).unwrap()))
+    Some(api::router(Engine::new(&cfg, common::limits()).unwrap()))
 }
 
 /// GETs `/loki/api/v1/<path>`; `query` is URL-encoded here. Asserts 200 and returns the JSON.

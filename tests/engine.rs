@@ -143,7 +143,7 @@ fn texts(lines: &[(Labels, String)]) -> Vec<&str> {
 
 #[tokio::test]
 async fn drilldown_queries() {
-    let Some(e) = drilldown("drilldown", Limits::default()).await else {
+    let Some(e) = drilldown("drilldown", common::limits()).await else {
         return;
     };
     let level = |l: &str| labels(&[("detected_level", l)]);
@@ -285,7 +285,7 @@ async fn drilldown_queries() {
 
 #[tokio::test]
 async fn log_queries() {
-    let Some(e) = drilldown("logs", Limits::default()).await else {
+    let Some(e) = drilldown("logs", common::limits()).await else {
         return;
     };
     let prod = labels(&[("cluster", "prod"), ("service_name", "api")]);
@@ -390,7 +390,7 @@ async fn parsed_labels_fill_empty_label_columns() {
         ]),
     )
     .await;
-    let e = Engine::new(&cfg, Limits::default()).unwrap();
+    let e = Engine::new(&cfg, common::limits()).unwrap();
     let got = |q: &'static str| {
         let e = e.clone();
         async move { lines(&e, q, Direction::Forward, 100).await }
@@ -455,7 +455,7 @@ async fn pages_through_many_lines() {
 
 #[tokio::test]
 async fn fast_and_slow_paths_agree() {
-    let Some(e) = drilldown("paths", Limits::default()).await else {
+    let Some(e) = drilldown("paths", common::limits()).await else {
         return;
     };
     // `{P}` becomes nothing, so SQL does all the work, or `| decolorize`, which runs in Rust.
@@ -526,7 +526,7 @@ async fn unaligned_steps_on_second_table() {
         ))
         .await
         .unwrap();
-    let e = Engine::new(&cfg, Limits::default()).unwrap();
+    let e = Engine::new(&cfg, common::limits()).unwrap();
     // Evaluated at 60s, 120.5s and 181s: windows (0, 60], (60.5, 120.5], (121, 181].
     let params = QueryParams {
         step: Duration::from_millis(60_500),
@@ -546,7 +546,7 @@ async fn unaligned_steps_on_second_table() {
 
 #[tokio::test]
 async fn metric_operations() {
-    let Some(e) = drilldown("metric", Limits::default()).await else {
+    let Some(e) = drilldown("metric", common::limits()).await else {
         return;
     };
     let latency = r#"{service_name="api"} | logfmt | unwrap duration(latency) | __error__="""#;
@@ -668,7 +668,7 @@ async fn limits() {
 #[tokio::test]
 async fn health_check_and_missing_table() {
     let Some(cfg) = config("missing") else { return };
-    let e = Engine::new(&cfg, Limits::default()).unwrap();
+    let e = Engine::new(&cfg, common::limits()).unwrap();
     let health = QueryParams {
         start_ns: 4_000_000_000 * SEC,
         end_ns: 4_000_000_000 * SEC,
@@ -748,7 +748,7 @@ async fn health_check_and_missing_table() {
 
 #[tokio::test]
 async fn metadata() {
-    let Some(e) = drilldown("metadata", Limits::default()).await else {
+    let Some(e) = drilldown("metadata", common::limits()).await else {
         return;
     };
     let sel = |s: &str| parse_selector(s).unwrap();
@@ -781,6 +781,24 @@ async fn metadata() {
         e.labels(Some(&sel(r#"{app=~"("}"#)), HOUR).await,
         Err(QueryError::BadRequest(_))
     ));
+
+    // Label lookups only scan the end of their range: 61s..66s holds only `api` in `prod`.
+    let Some(cfg) = config("metadata") else {
+        return;
+    };
+    let window = Limits {
+        metadata_window: Duration::from_secs(5),
+        ..Limits::default()
+    };
+    let narrow = Engine::new(&cfg, window).unwrap();
+    let range = TimeRange {
+        start_ns: T0,
+        end_ns: T0 + 66 * SEC,
+    };
+    assert_eq!(
+        narrow.labels(None, range).await.unwrap(),
+        ["cluster", "service_name"]
+    );
 
     let series = e
         .series(
@@ -899,7 +917,7 @@ async fn metadata() {
 /// Every query `docs/grafana-loki-api.md` lists parses and runs.
 #[tokio::test]
 async fn documented_queries_run() {
-    let Some(e) = drilldown("docs", Limits::default()).await else {
+    let Some(e) = drilldown("docs", common::limits()).await else {
         return;
     };
     let docs = include_str!("../docs/grafana-loki-api.md");

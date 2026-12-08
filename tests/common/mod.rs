@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use greptime_logql::{config::GreptimeConfig, engine::line::Labels};
+use greptime_logql::{
+    config::{GreptimeConfig, Limits},
+    engine::line::Labels,
+};
 use serde_json::{Value, json};
 
 pub(crate) const SEC: i64 = 1_000_000_000;
@@ -13,6 +16,14 @@ pub(crate) const T0: i64 = 1_699_999_980 * SEC;
 /// `T0` plus `offset_s` seconds, as Loki's push API wants it.
 pub(crate) fn ts(offset_s: i64) -> String {
     (T0 + offset_s * SEC).to_string()
+}
+
+/// Default limits, but label lookups see the whole range: the test data is at its start.
+pub(crate) fn limits() -> Limits {
+    Limits {
+        metadata_window: Duration::from_hours(24),
+        ..Limits::default()
+    }
 }
 
 pub(crate) fn labels(pairs: &[(&str, &str)]) -> Labels {

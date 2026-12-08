@@ -150,6 +150,7 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
+        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector.unwrap_or_default())?;
         self.on_table(range, async |schema| {
             metadata::labels(self, schema, &selector, range).await
@@ -164,6 +165,7 @@ impl Engine {
         selector: Option<&[Matcher]>,
         range: TimeRange,
     ) -> Result<Vec<String>, QueryError> {
+        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector.unwrap_or_default())?;
         self.on_table(range, async |schema| {
             metadata::label_values(self, schema, name, &selector, range).await
@@ -177,6 +179,7 @@ impl Engine {
         selectors: &[Vec<Matcher>],
         range: TimeRange,
     ) -> Result<Vec<Labels>, QueryError> {
+        let range = range.last(self.limits.metadata_window);
         let selectors = selectors
             .iter()
             .map(|s| matcher::compile(s))
@@ -217,6 +220,7 @@ impl Engine {
         selector: &[Matcher],
         range: TimeRange,
     ) -> Result<Vec<(String, u64)>, QueryError> {
+        let range = range.last(self.limits.metadata_window);
         let selector = matcher::compile(selector)?;
         self.on_table(range, async |schema| {
             metadata::detected_labels(self, schema, &selector, range).await

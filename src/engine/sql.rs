@@ -72,6 +72,16 @@ impl TimeRange {
         }
         Ok(self)
     }
+
+    /// The last `window` of the range.
+    #[must_use]
+    pub fn last(self, window: Duration) -> Self {
+        let window = i64::try_from(window.as_nanos()).unwrap_or(i64::MAX);
+        Self {
+            start_ns: self.start_ns.max(self.end_ns.saturating_sub(window)),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,6 +638,17 @@ fn number(v: &Value) -> Result<f64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_window() {
+        let range = TimeRange {
+            start_ns: 100,
+            end_ns: 1000,
+        };
+        assert_eq!(range.last(Duration::from_nanos(300)).start_ns, 700);
+        assert_eq!(range.last(Duration::from_nanos(5000)), range);
+        assert_eq!(range.last(Duration::MAX), range);
+    }
 
     #[test]
     fn quoting() {
