@@ -33,6 +33,8 @@ pub struct Rows {
 
 /// Default for [`Client::with_max_body`].
 const MAX_BODY: usize = 256 << 20;
+/// Larger responses are parsed on the blocking pool; small ones aren't worth the hop.
+const BLOCKING_PARSE: usize = 1 << 20;
 
 /// Runs SQL through GreptimeDB's HTTP API (`POST /v1/sql?db=…`).
 #[derive(Debug, Clone)]
@@ -121,10 +123,18 @@ impl Client {
             }
             body.extend_from_slice(&chunk);
         }
-        let parsed: Response = serde_json::from_slice(&body).map_err(|e| {
-            let start = String::from_utf8_lossy(&body[..body.len().min(200)]);
-            Error::Decode(format!("HTTP {status}: {e}: {start}"))
-        })?;
+        let large = body.len() > BLOCKING_PARSE;
+        let parse = move || {
+            serde_json::from_slice::<Response>(&body).map_err(|e| {
+                let start = String::from_utf8_lossy(&body[..body.len().min(200)]);
+                Error::Decode(format!("HTTP {status}: {e}: {start}"))
+            })
+        };
+        let parsed = if large {
+            crate::blocking(parse).await
+        } else {
+            parse()
+        }?;
         if let Some(msg) = parsed.error {
             return Err(Error::Greptime {
                 code: parsed.code.unwrap_or(i64::from(status.as_u16())),
