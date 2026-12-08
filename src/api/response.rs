@@ -57,8 +57,8 @@ pub(crate) fn query(result: &QueryResult, categorize: bool) -> Json<Success<impl
     };
     success(QueryData {
         result_type,
-        result: json,
         encoding_flags: categorize.then_some(["categorize-labels"]),
+        result: json,
     })
 }
 
@@ -66,9 +66,10 @@ pub(crate) fn query(result: &QueryResult, categorize: bool) -> Json<Success<impl
 #[serde(rename_all = "camelCase")]
 struct QueryData<'a> {
     result_type: &'static str,
-    result: ResultJson<'a>,
+    /// Before `result`: Grafana's streaming parser reads the values according to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     encoding_flags: Option<[&'static str; 1]>,
+    result: ResultJson<'a>,
 }
 
 #[derive(Serialize)]
@@ -147,9 +148,9 @@ pub(crate) fn tail(lines: &[LogLine], categorize: bool) -> serde_json::Result<St
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Message<'a> {
-        streams: Vec<StreamJson<'a>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         encoding_flags: Option<[&'static str; 1]>,
+        streams: Vec<StreamJson<'a>>,
     }
     let streams = lines
         .iter()
@@ -159,8 +160,8 @@ pub(crate) fn tail(lines: &[LogLine], categorize: bool) -> serde_json::Result<St
         })
         .collect();
     serde_json::to_string(&Message {
-        streams,
         encoding_flags: categorize.then_some(["categorize-labels"]),
+        streams,
     })
 }
 
@@ -428,7 +429,7 @@ mod tests {
             value: 2.0,
         }]);
         let body = serde_json::to_string(&query(&vector, true).0).unwrap();
-        assert!(body.starts_with(r#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[4000000000,"2"]}]"#), "{body}");
+        assert!(body.starts_with(r#"{"status":"success","data":{"resultType":"vector","encodingFlags":["categorize-labels"],"result":[{"metric":{},"value":[4000000000,"2"]}]"#), "{body}");
     }
 
     #[test]
