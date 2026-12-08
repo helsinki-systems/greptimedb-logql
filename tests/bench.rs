@@ -116,7 +116,11 @@ async fn breakdown(engine: &Engine, range: TimeRange, n: usize) {
         let mut lines = sql::decode_lines(&schema, rows).unwrap();
         let decoded = started.elapsed();
         let started = Instant::now();
-        let kept = lines.iter_mut().map(|l| pipeline.process(l)).filter(|&k| k).count();
+        let kept = lines
+            .iter_mut()
+            .map(|l| pipeline.process(l))
+            .filter(|&k| k)
+            .count();
         let processed = started.elapsed();
         eprintln!(
             "{kept} lines: fetch {:.0} ms, decode {:.0} ms, | json {:.0} ms",
