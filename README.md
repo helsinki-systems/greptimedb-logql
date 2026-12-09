@@ -67,7 +67,7 @@ The flake provides a package and a NixOS module:
 
 ```nix
 {
-  inputs.greptime-logql.url = "git+https://…/greptime-logql";
+  inputs.greptime-logql.url = "github:helsinki-systems/greptime-logql";
 
   outputs = { nixpkgs, greptime-logql, ... }: {
     nixosConfigurations.logs = nixpkgs.lib.nixosSystem {
@@ -105,7 +105,9 @@ scripts/with-greptime cargo test     # starts a throwaway GreptimeDB and runs ev
 cargo clippy --all-targets --features otel
 ```
 
-`nix build` and `nix flake check` both build the package and run the unit tests.
+`nix build` and `nix flake check` both build the package and run the unit tests. CI checks
+formatting and clippy and runs the full test suite against GreptimeDB on every push and pull
+request.
 
 ## Supported LogQL
 
