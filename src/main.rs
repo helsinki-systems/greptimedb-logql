@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use greptime_logql::{api, config::Args, engine::Engine, telemetry};
+use greptimedb_logql::{api, config::Args, engine::Engine, telemetry};
 use tokio::signal::unix::{SignalKind, signal};
 use tower_http::compression::CompressionLayer;
 

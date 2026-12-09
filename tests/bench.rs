@@ -9,7 +9,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{SEC, T0, config, limits, push};
-use greptime_logql::{
+use greptimedb_logql::{
     config::Limits,
     engine::{Direction, Engine, QueryParams, QueryResult, TimeRange, pipeline::Pipeline, sql},
     logql::{parse, parse_log_expr},

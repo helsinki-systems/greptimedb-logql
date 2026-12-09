@@ -1,4 +1,4 @@
-# greptime-logql
+# greptimedb-logql
 
 Serves Loki's query API (LogQL) on top of [GreptimeDB](https://greptime.com), so Grafana's Loki
 datasource, Explore and Logs Drilldown can read logs stored in GreptimeDB.
@@ -6,7 +6,7 @@ datasource, Explore and Logs Drilldown can read logs stored in GreptimeDB.
 GreptimeDB accepts Loki pushes (`/v1/loki/api/v1/push`), so Promtail, Alloy and other Loki
 clients can ship logs to it. It doesn't answer LogQL, though. Without this service, reading those
 logs in Grafana means writing SQL in the GreptimeDB or MySQL datasource, which has no label
-browser, log context, logs volume histogram or Logs Drilldown. greptime-logql runs between Grafana
+browser, log context, logs volume histogram or Logs Drilldown. greptimedb-logql runs between Grafana
 and GreptimeDB and answers Loki's query API.
 
 ## How it works
@@ -27,7 +27,7 @@ and GreptimeDB and answers Loki's query API.
 
 ## Configuration
 
-Each flag can also be set with the environment variable next to it. `greptime-logql --help`
+Each flag can also be set with the environment variable next to it. `greptimedb-logql --help`
 lists them all. Durations take Prometheus or Go syntax, such as `90s`, `1h30m` or `1d`.
 
 | Flag | Env | Default | |
@@ -56,7 +56,7 @@ The service logs to stdout, and `RUST_LOG` sets the level (default `info`). Buil
 
 ## Grafana
 
-Add a Loki datasource (not a GreptimeDB one) with the URL of greptime-logql, for example
+Add a Loki datasource (not a GreptimeDB one) with the URL of greptimedb-logql, for example
 `http://127.0.0.1:3100`. "Save & test" should report success. Explore, dashboards and the Logs
 Drilldown app then use it like a Loki datasource. Drilldown groups services by the
 `service_name` label, so your log shipper has to set it.
@@ -67,14 +67,14 @@ The flake provides a package and a NixOS module:
 
 ```nix
 {
-  inputs.greptime-logql.url = "github:helsinki-systems/greptime-logql";
+  inputs.greptimedb-logql.url = "github:helsinki-systems/greptimedb-logql";
 
-  outputs = { nixpkgs, greptime-logql, ... }: {
+  outputs = { nixpkgs, greptimedb-logql, ... }: {
     nixosConfigurations.logs = nixpkgs.lib.nixosSystem {
       modules = [
-        greptime-logql.nixosModules.default
+        greptimedb-logql.nixosModules.default
         {
-          services.greptime-logql = {
+          services.greptimedb-logql = {
             enable = true;
             listen = "127.0.0.1:3100";
             greptime = {
@@ -93,7 +93,7 @@ The flake provides a package and a NixOS module:
 
 The service runs as a `DynamicUser` in a hardened systemd sandbox. systemd passes the password
 file in as a credential, so only root needs to read it. For tracing, set
-`package = greptime-logql.packages.${system}.default.override { withOtel = true; }` and
+`package = greptimedb-logql.packages.${system}.default.override { withOtel = true; }` and
 `environment.OTEL_ENDPOINT`.
 
 ## Development

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use greptime_logql::{
+use greptimedb_logql::{
     config::{GreptimeConfig, Limits},
     engine::line::Labels,
 };

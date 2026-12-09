@@ -6,18 +6,18 @@ self:
   ...
 }:
 let
-  cfg = config.services.greptime-logql;
+  cfg = config.services.greptimedb-logql;
   inherit (lib) mkOption types;
 in
 {
-  options.services.greptime-logql = {
-    enable = lib.mkEnableOption "greptime-logql, Loki's query API on top of GreptimeDB";
+  options.services.greptimedb-logql = {
+    enable = lib.mkEnableOption "greptimedb-logql, Loki's query API on top of GreptimeDB";
 
     package = mkOption {
       type = types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      defaultText = lib.literalExpression "greptime-logql.packages.\${pkgs.stdenv.hostPlatform.system}.default";
-      description = "The greptime-logql package. Override with `withOtel = true` for OTLP tracing.";
+      defaultText = lib.literalExpression "greptimedb-logql.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      description = "The greptimedb-logql package. Override with `withOtel = true` for OTLP tracing.";
     };
 
     listen = mkOption {
@@ -66,10 +66,10 @@ in
       type = types.attrsOf types.str;
       default = { };
       example = {
-        RUST_LOG = "info,greptime_logql=debug";
+        RUST_LOG = "info,greptimedb_logql=debug";
         MAX_ENTRIES = "10000";
       };
-      description = "Extra environment variables, e.g. limits or `RUST_LOG`. See `greptime-logql --help`.";
+      description = "Extra environment variables, e.g. limits or `RUST_LOG`. See `greptimedb-logql --help`.";
     };
 
     extraArgs = mkOption {
@@ -84,7 +84,7 @@ in
       (lib.toInt (lib.last (lib.splitString ":" cfg.listen)))
     ];
 
-    systemd.services.greptime-logql = {
+    systemd.services.greptimedb-logql = {
       description = "Loki query API on top of GreptimeDB";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];

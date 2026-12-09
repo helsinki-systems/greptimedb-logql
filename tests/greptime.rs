@@ -8,7 +8,7 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use common::{SEC, T0, config, labels, push, ts};
-use greptime_logql::{
+use greptimedb_logql::{
     engine::{
         Prepared,
         line::Labels,

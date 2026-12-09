@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use common::{SEC, T0, config, labels, push, ts};
-use greptime_logql::{
+use greptimedb_logql::{
     config::Limits,
     engine::{
         Direction, Engine, QueryError, QueryParams, QueryResult, Sample, Series, Stats, TimeRange,

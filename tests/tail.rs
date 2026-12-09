@@ -12,7 +12,7 @@ use std::{
 
 use common::SEC;
 use futures_util::{SinkExt as _, StreamExt as _};
-use greptime_logql::{
+use greptimedb_logql::{
     api,
     config::{GreptimeConfig, Limits},
     engine::Engine,

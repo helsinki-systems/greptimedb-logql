@@ -36,7 +36,7 @@ rustPlatform.buildRustPackage {
   meta = {
     inherit (cargo.package) description;
     license = lib.licenses.asl20;
-    mainProgram = "greptime-logql";
+    mainProgram = "greptimedb-logql";
     platforms = lib.platforms.unix;
   };
 }

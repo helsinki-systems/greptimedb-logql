@@ -10,7 +10,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use common::{SEC, T0, ts};
-use greptime_logql::{api, engine::Engine};
+use greptimedb_logql::{api, engine::Engine};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
