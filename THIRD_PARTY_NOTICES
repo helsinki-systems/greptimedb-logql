@@ -33,7 +33,7 @@ SOFTWARE.
 
 ================================================================================
 go-logfmt (https://github.com/go-logfmt/logfmt), MIT License
-Used in: src/engine/pipeline/logfmt.rs (logfmt syntax and error messages)
+Used in: src/engine/pipeline/logfmt.rs (logfmt syntax and error messages, decoder test inputs)
 ================================================================================
 
 The MIT License (MIT)
@@ -62,7 +62,7 @@ SOFTWARE.
 
 ================================================================================
 go-humanize (https://github.com/dustin/go-humanize), MIT License
-Used in: src/units.rs (byte size parsing)
+Used in: src/units.rs (byte size parsing and its test cases)
 ================================================================================
 
 Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net>
@@ -118,7 +118,7 @@ SOFTWARE.
 
 ================================================================================
 The Go Programming Language (https://go.dev), BSD 3-Clause License
-Used in: src/units.rs (time.ParseDuration)
+Used in: src/units.rs (time.ParseDuration and its test cases)
 ================================================================================
 
 Copyright 2009 The Go Authors.
